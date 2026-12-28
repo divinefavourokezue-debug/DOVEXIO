@@ -188,29 +188,29 @@ export const LoopLibraryDrawer: React.FC<LoopLibraryDrawerProps> = ({
               audioEngine.stopPreview();
               onClose();
             }}
-            className="rounded-lg p-1.5 text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9]"
+            className="flex h-9 w-9 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9]"
             aria-label="Close sound library"
           >
-            <X className="h-4 w-4" />
+            <X className="h-4.5 w-4.5 sm:h-4 sm:w-4" />
           </button>
         )}
       </div>
 
       {/* Filters & Search */}
       <div className="shrink-0 border-b border-[#303542] bg-[#151821]/70 p-3 space-y-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative flex-1 min-w-[180px]">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#646D82]" />
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2">
+          <div className="relative flex-1 min-w-0 sm:min-w-[180px]">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 sm:left-2.5 sm:h-3.5 sm:w-3.5 -translate-y-1/2 text-[#646D82]" />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search Afrobeat, 808, Rhodes, drums..."
-              className="h-8 w-full rounded-lg border border-[#303542] bg-[#0B0D12] pl-8 pr-3 text-xs text-[#F1F3F9] placeholder:text-[#646D82] focus:border-[#3B82F6] focus:outline-none"
+              className="h-10 sm:h-8 w-full rounded-lg border border-[#303542] bg-[#0B0D12] pl-9 sm:pl-8 pr-3 text-base sm:text-xs text-[#F1F3F9] placeholder:text-[#646D82] focus:border-[#3B82F6] focus:outline-none"
             />
           </div>
 
-          <div className="flex items-center rounded-lg border border-[#303542] bg-[#0B0D12] p-0.5">
+          <div className="grid grid-cols-3 sm:flex items-center rounded-lg border border-[#303542] bg-[#0B0D12] p-0.5">
             {(
               [
                 { id: 'all', label: 'All' },
@@ -224,7 +224,7 @@ export const LoopLibraryDrawer: React.FC<LoopLibraryDrawerProps> = ({
                   key={tab.id}
                   type="button"
                   onClick={() => setCollectionTab(tab.id)}
-                  className={`flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  className={`flex min-h-[34px] sm:min-h-0 items-center justify-center gap-1 rounded-md px-2 py-1 text-xs sm:text-[11px] font-medium transition-colors whitespace-nowrap ${
                     collectionTab === tab.id
                       ? tab.id === 'favorites'
                         ? 'bg-[#EF4444] text-white'
@@ -232,7 +232,7 @@ export const LoopLibraryDrawer: React.FC<LoopLibraryDrawerProps> = ({
                       : 'text-[#9299AB] hover:text-[#F1F3F9]'
                   }`}
                 >
-                  {Icon && <Icon className="h-3 w-3" />}
+                  {Icon && <Icon className="h-3.5 w-3.5 sm:h-3 sm:w-3" />}
                   <span>{tab.label}</span>
                 </button>
               );
@@ -241,13 +241,13 @@ export const LoopLibraryDrawer: React.FC<LoopLibraryDrawerProps> = ({
         </div>
 
         {/* Category Tabs */}
-        <div className="flex items-center gap-1 overflow-x-auto pb-0.5 studio-scroll">
+        <div className="flex items-center gap-1.5 sm:gap-1 overflow-x-auto pb-0.5 studio-scroll snap-x">
           {CATEGORIES.map((cat) => (
             <button
               key={cat.id}
               type="button"
               onClick={() => setCategory(cat.id)}
-              className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`min-h-[34px] sm:min-h-0 snap-start rounded-lg px-3 sm:px-2.5 py-1.5 sm:py-1 text-xs sm:text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                 category === cat.id
                   ? 'bg-[#EF4444] text-white font-semibold'
                   : 'bg-[#20242F] text-[#9299AB] hover:text-[#F1F3F9]'
@@ -259,11 +259,11 @@ export const LoopLibraryDrawer: React.FC<LoopLibraryDrawerProps> = ({
         </div>
 
         {/* Genre / BPM / Key Filter Row */}
-        <div className="grid grid-cols-3 gap-1.5">
+        <div className="grid grid-cols-1 min-[360px]:grid-cols-3 gap-1.5">
           <select
             value={genreFilter}
             onChange={(e) => setGenreFilter(e.target.value)}
-            className="h-7 rounded-lg border border-[#303542] bg-[#0B0D12] px-2 text-[11px] text-[#F1F3F9] focus:border-[#3B82F6] focus:outline-none"
+            className="h-9 sm:h-7 rounded-lg border border-[#303542] bg-[#0B0D12] px-2 text-xs sm:text-[11px] text-[#F1F3F9] focus:border-[#3B82F6] focus:outline-none"
             aria-label="Filter by genre"
           >
             {GENRES.map((g) => (
@@ -276,7 +276,7 @@ export const LoopLibraryDrawer: React.FC<LoopLibraryDrawerProps> = ({
           <select
             value={bpmFilter}
             onChange={(e) => setBpmFilter(e.target.value as typeof bpmFilter)}
-            className="h-7 rounded-lg border border-[#303542] bg-[#0B0D12] px-2 text-[11px] text-[#F1F3F9] focus:border-[#3B82F6] focus:outline-none"
+            className="h-9 sm:h-7 rounded-lg border border-[#303542] bg-[#0B0D12] px-2 text-xs sm:text-[11px] text-[#F1F3F9] focus:border-[#3B82F6] focus:outline-none"
             aria-label="Filter by tempo"
           >
             <option value="all" className="bg-[#151821]">All BPM</option>
@@ -288,7 +288,7 @@ export const LoopLibraryDrawer: React.FC<LoopLibraryDrawerProps> = ({
           <select
             value={keyFilter}
             onChange={(e) => setKeyFilter(e.target.value as typeof keyFilter)}
-            className="h-7 rounded-lg border border-[#303542] bg-[#0B0D12] px-2 font-mono text-[11px] text-[#F1F3F9] focus:border-[#3B82F6] focus:outline-none"
+            className="h-9 sm:h-7 rounded-lg border border-[#303542] bg-[#0B0D12] px-2 font-mono text-xs sm:text-[11px] text-[#F1F3F9] focus:border-[#3B82F6] focus:outline-none"
             aria-label="Filter by key"
           >
             {KEYS.map((k) => (
@@ -301,7 +301,7 @@ export const LoopLibraryDrawer: React.FC<LoopLibraryDrawerProps> = ({
       </div>
 
       {/* Sound Results */}
-      <div className="flex-1 overflow-y-auto studio-scroll p-3">
+      <div className="flex-1 overflow-y-auto overscroll-contain studio-scroll p-3 pb-6 sm:pb-3">
         {filteredLoops.length === 0 ? (
           <div className="py-12 text-center text-xs text-[#646D82]">
             No sounds match your active filters.
@@ -334,7 +334,7 @@ export const LoopLibraryDrawer: React.FC<LoopLibraryDrawerProps> = ({
                   <button
                     type="button"
                     onClick={() => void handlePreview(loop)}
-                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-colors ${
+                    className={`flex h-10 w-10 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-lg border transition-colors ${
                       isPreviewing
                         ? 'border-[#EF4444] bg-[#EF4444] text-white'
                         : 'border-[#303542] bg-[#0B0D12] text-[#F1F3F9] hover:border-[#3B82F6] hover:text-[#3B82F6]'
@@ -387,26 +387,26 @@ export const LoopLibraryDrawer: React.FC<LoopLibraryDrawerProps> = ({
                   <button
                     type="button"
                     onClick={() => toggleFavorite(loop.id)}
-                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors ${
+                    className={`flex h-9 w-9 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-md transition-colors ${
                       isFav ? 'text-[#EF4444]' : 'text-[#646D82] hover:text-[#EF4444]'
                     }`}
                     aria-label={isFav ? `Unfavorite ${loop.name}` : `Favorite ${loop.name}`}
                   >
-                    <Star className={`h-3.5 w-3.5 ${isFav ? 'fill-current' : ''}`} />
+                    <Star className={`h-4 w-4 sm:h-3.5 sm:w-3.5 ${isFav ? 'fill-current' : ''}`} />
                   </button>
 
                   <button
                     type="button"
                     onClick={() => void handleAdd(loop)}
                     disabled={isAdding}
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#303542] bg-[#0B0D12] text-[#F1F3F9] hover:border-[#3B82F6] hover:bg-[#3B82F6] hover:text-white disabled:opacity-50 transition-colors"
+                    className="flex h-10 w-10 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg border border-[#303542] bg-[#0B0D12] text-[#F1F3F9] hover:border-[#3B82F6] hover:bg-[#3B82F6] hover:text-white disabled:opacity-50 transition-colors"
                     title="Add loop to timeline"
                     aria-label={`Add ${loop.name} to timeline`}
                   >
                     {isAdding ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <Loader2 className="h-4 w-4 sm:h-3.5 sm:w-3.5 animate-spin" />
                     ) : (
-                      <Plus className="h-3.5 w-3.5" />
+                      <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                     )}
                   </button>
                 </div>

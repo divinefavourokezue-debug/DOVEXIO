@@ -173,7 +173,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           type="text"
           value={fileSlug}
           onChange={(e) => setFileSlug(e.target.value)}
-          className="h-9 w-full rounded-lg border border-[#303542] bg-[#0B0D12] px-3 font-mono text-xs text-[#F1F3F9] focus:border-[#3B82F6] focus:outline-none"
+          className="h-10 sm:h-9 w-full rounded-lg border border-[#303542] bg-[#0B0D12] px-3 font-mono text-base sm:text-xs text-[#F1F3F9] focus:border-[#3B82F6] focus:outline-none"
           placeholder="my-track-mix"
         />
       </label>
@@ -184,7 +184,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           <select
             value={bitDepth}
             onChange={(e) => setBitDepth(Number(e.target.value) as 16 | 24)}
-            className="h-9 w-full rounded-lg border border-[#303542] bg-[#0B0D12] px-3 text-xs text-[#F1F3F9] focus:border-[#3B82F6] focus:outline-none"
+            className="h-10 sm:h-9 w-full rounded-lg border border-[#303542] bg-[#0B0D12] px-3 text-sm sm:text-xs text-[#F1F3F9] focus:border-[#3B82F6] focus:outline-none"
           >
             <option value={24} className="bg-[#151821]">24-bit PCM (Studio Master)</option>
             <option value={16} className="bg-[#151821]">16-bit PCM (Dithered CD)</option>
@@ -195,7 +195,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           <select
             value={sampleRate}
             onChange={(e) => setSampleRate(Number(e.target.value) as 44100 | 48000)}
-            className="h-9 w-full rounded-lg border border-[#303542] bg-[#0B0D12] px-3 text-xs text-[#F1F3F9] focus:border-[#3B82F6] focus:outline-none"
+            className="h-10 sm:h-9 w-full rounded-lg border border-[#303542] bg-[#0B0D12] px-3 text-sm sm:text-xs text-[#F1F3F9] focus:border-[#3B82F6] focus:outline-none"
           >
             <option value={44100} className="bg-[#151821]">44.1 kHz (Streaming)</option>
             <option value={48000} className="bg-[#151821]">48 kHz (Video / Pro)</option>
@@ -210,7 +210,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         <select
           value={normalizeTarget}
           onChange={(e) => setNormalizeTarget(e.target.value)}
-          className="h-9 w-full rounded-lg border border-[#303542] bg-[#0B0D12] px-3 text-xs text-[#F1F3F9] focus:border-[#3B82F6] focus:outline-none"
+          className="h-10 sm:h-9 w-full rounded-lg border border-[#303542] bg-[#0B0D12] px-3 text-sm sm:text-xs text-[#F1F3F9] focus:border-[#3B82F6] focus:outline-none"
         >
           <option value="off" className="bg-[#151821]">Off — Keep Raw Master Dynamics</option>
           <option value="-14" className="bg-[#151821]">-14.0 LUFS (Spotify / Tidal / Streaming)</option>
@@ -338,14 +338,17 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="Export and backup"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-0 sm:p-4 backdrop-blur-xs"
       onClick={onClose}
     >
       <div
-        className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[#303542] bg-[#151821] shadow-2xl"
+        className="flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl sm:rounded-2xl border border-[#303542] bg-[#151821] pb-[env(safe-area-inset-bottom)] sm:pb-0 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-[#303542] px-5 py-4">
+        <div className="flex justify-center pt-2.5 sm:hidden" aria-hidden="true">
+          <div className="h-1 w-10 rounded-full bg-[#303542]" />
+        </div>
+        <div className="flex items-center justify-between border-b border-[#303542] px-4 sm:px-5 py-3.5 sm:py-4">
           <div>
             <h2 className="font-display text-sm font-semibold text-[#F1F3F9]">Export &amp; Backup</h2>
             <p className="text-[11px] text-[#9299AB]">
@@ -356,15 +359,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg p-1.5 text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9]"
+              className="flex h-9 w-9 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9]"
               aria-label="Close export modal"
             >
-              <X className="h-4 w-4" />
+              <X className="h-4.5 w-4.5 sm:h-4 sm:w-4" />
             </button>
           )}
         </div>
 
-        <div className="flex-1 overflow-y-auto studio-scroll p-5">{innerContent}</div>
+        <div className="flex-1 overflow-y-auto overscroll-contain studio-scroll p-4 sm:p-5">{innerContent}</div>
       </div>
     </div>
   );

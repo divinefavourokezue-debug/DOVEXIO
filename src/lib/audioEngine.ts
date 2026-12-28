@@ -234,7 +234,7 @@ class StudioAudioEngine {
   private mediaRecorder: MediaRecorder | null = null;
   private recordedChunks: Blob[] = [];
   private monitorEnabled = false;
-  private liveAutoPitchEnabled = true;
+  private liveAutoPitchEnabled = false;
   private liveGateOpen = true;
   private micActive = false;
   private micTargetTrackId: string | null = null;
@@ -259,7 +259,7 @@ class StudioAudioEngine {
   public async ensureContext(): Promise<AudioContext> {
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      this.ctx = new AudioCtx({ latencyHint: 'interactive' });
+      this.ctx = new AudioCtx({ latencyHint: 'balanced' });
       this.setupMasterGraph(this.ctx);
     }
     if (this.ctx.state === 'suspended') {
@@ -843,8 +843,8 @@ class StudioAudioEngine {
         const gp = nodes.trackGate.parameters;
         const gateEnabled = !gateOff && Boolean(track.gate?.enabled);
         gp.get('gateEnabled')?.setValueAtTime(gateEnabled ? 1 : 0, now);
-        gp.get('gateThresholdDb')?.setValueAtTime(track.gate?.thresholdDb ?? -46, now);
-        gp.get('gateReleaseMs')?.setValueAtTime(track.gate?.releaseMs ?? 160, now);
+        gp.get('gateThresholdDb')?.setTargetAtTime(track.gate?.thresholdDb ?? -52, now, 0.02);
+        gp.get('gateReleaseMs')?.setTargetAtTime(track.gate?.releaseMs ?? 220, now, 0.02);
       }
 
       nodes.eqLow.gain.setTargetAtTime(eqOff ? 0 : track.eq.lowGain, now, 0.02);
@@ -960,24 +960,28 @@ class StudioAudioEngine {
 
     const allOff = Boolean(targetTrack?.fxAllBypassed);
     const gateOff = allOff || Boolean(targetTrack?.fxBypass?.gate);
-    const gateEnabled = !gateOff && Boolean(targetTrack?.gate?.enabled);
+    // Avoid double-gating when the destination track already has its own AudioWorklet trackGate attached
+    const trackHasGate = Boolean(
+      targetTrack && this.trackNodes.get(targetTrack.id)?.trackGate
+    );
+    const gateEnabled = !trackHasGate && !gateOff && Boolean(targetTrack?.gate?.enabled);
     const pitchEnabled =
       !allOff &&
       this.liveAutoPitchEnabled &&
       Boolean(targetTrack?.vocal?.pitchCorrectEnabled);
 
-    const retuneSpeed = ap ? ap.retuneSpeed : (targetTrack?.vocal?.retuneSpeed ?? 0.3);
+    const retuneSpeed = ap ? ap.retuneSpeed : (targetTrack?.vocal?.retuneSpeed ?? 0.45);
     const effectiveMix = ap
       ? Math.max(0, Math.min(1, ap.wetDry * ap.strength))
-      : (targetTrack?.vocal?.pitchMix ?? 0.85);
+      : (targetTrack?.vocal?.pitchMix ?? 0.7);
 
     const params = this.micWorklet.parameters;
     params.get('gateEnabled')?.setValueAtTime(gateEnabled ? 1 : 0, now);
-    params.get('gateThresholdDb')?.setValueAtTime(targetTrack?.gate?.thresholdDb ?? -46, now);
-    params.get('gateReleaseMs')?.setValueAtTime(targetTrack?.gate?.releaseMs ?? 160, now);
+    params.get('gateThresholdDb')?.setTargetAtTime(targetTrack?.gate?.thresholdDb ?? -52, now, 0.02);
+    params.get('gateReleaseMs')?.setTargetAtTime(targetTrack?.gate?.releaseMs ?? 220, now, 0.02);
     params.get('pitchEnabled')?.setValueAtTime(pitchEnabled ? 1 : 0, now);
-    params.get('retuneSpeed')?.setValueAtTime(retuneSpeed, now);
-    params.get('pitchMix')?.setValueAtTime(effectiveMix, now);
+    params.get('retuneSpeed')?.setTargetAtTime(retuneSpeed, now, 0.02);
+    params.get('pitchMix')?.setTargetAtTime(effectiveMix, now, 0.02);
   }
 
   private applyMasterSettings(master: MasterSettings, bpm: number): void {

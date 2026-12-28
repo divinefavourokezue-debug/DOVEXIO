@@ -108,6 +108,7 @@ import { LyricsPad } from './components/LyricsPad';
 
 const SETTINGS_STORAGE_KEY = 'stemline.settings.v1';
 const SIDEBAR_COLLAPSED_KEY = 'stemline.sidebar.collapsed.v1';
+const STUDIO_MODE_KEY = 'stemline.studioMode.v1';
 
 const DEFAULT_SETTINGS: AppSettings = {
   preferredInputDeviceId: '',
@@ -165,6 +166,13 @@ export default function App() {
   });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
+  const [studioMode, setStudioMode] = useState<'simple' | 'pro'>(() => {
+    try {
+      return localStorage.getItem(STUDIO_MODE_KEY) === 'pro' ? 'pro' : 'simple';
+    } catch {
+      return 'simple';
+    }
+  });
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving'>('saved');
 
@@ -174,16 +182,12 @@ export default function App() {
   const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null);
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
   const [dockTab, setDockTab] = useState<BottomDockTab>('mixer');
-  const [dockExpanded, setDockExpanded] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
-  );
+  const [dockExpanded, setDockExpanded] = useState<boolean>(false);
   const [dockHeight, setDockHeight] = useState<number>(() =>
     typeof window !== 'undefined' && window.innerWidth < 768 ? 250 : 320
   );
 
-  const [showInspector, setShowInspector] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
-  );
+  const [showInspector, setShowInspector] = useState<boolean>(false);
   const [showLoopDrawer, setShowLoopDrawer] = useState(false);
   const [showPresetDrawer, setShowPresetDrawer] = useState(false);
   const [presetCategory, setPresetCategory] = useState<PresetDrawerCategory>('all');
@@ -2145,6 +2149,15 @@ export default function App() {
       <div className="flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden">
         <TransportBar
           project={activeProject}
+          studioMode={studioMode}
+          onChangeStudioMode={(mode) => {
+            setStudioMode(mode);
+            try {
+              localStorage.setItem(STUDIO_MODE_KEY, mode);
+            } catch {
+              // Ignore storage quota errors
+            }
+          }}
           isPlaying={isPlaying}
           isRecording={isRecording}
           currentBeat={currentBeat}
@@ -2205,6 +2218,7 @@ export default function App() {
         <div className="flex flex-1 min-h-0 min-w-0 overflow-hidden">
           <TimelineView
             project={activeProject}
+            studioMode={studioMode}
             selectedTrackId={selectedTrackId}
             selectedClipId={selectedClipId}
             currentBeat={currentBeat}
@@ -2244,8 +2258,17 @@ export default function App() {
             onUpdateTrackAutomation={handleUpdateTrackAutomation}
             onOpenTrackFx={(track) => {
               setSelectedTrackId(track.id);
-              setDockExpanded(true);
-              setDockTab(track.type === 'vocal' ? 'vocal' : 'mixer');
+              if (studioMode === 'simple') {
+                setShowLoopDrawer(false);
+                openPresetsAt(track.type === 'vocal' ? 'vocals' : 'all');
+              } else {
+                setDockExpanded(true);
+                setDockTab(track.type === 'vocal' ? 'vocal' : 'mixer');
+              }
+            }}
+            onOpenSounds={() => {
+              setShowPresetDrawer(false);
+              setShowLoopDrawer(true);
             }}
             onMoveClip={(tid, cid, newStart, targetTrackId) => {
               mutateProject(
@@ -2326,36 +2349,58 @@ export default function App() {
           />
 
           {showLoopDrawer && (
-            <div className="fixed inset-0 z-40 md:static md:inset-auto md:z-auto flex">
-              <LoopLibraryDrawer
-                onClose={() => setShowLoopDrawer(false)}
-                onAddLoopToTimeline={(loop) => handleAddLoopToTrack(selectedTrackId, loop, 0)}
-              />
+            <div
+              className="fixed inset-0 z-[60] flex items-end bg-black/65 backdrop-blur-xs md:static md:inset-auto md:z-auto md:block md:bg-transparent md:backdrop-blur-none"
+              onClick={() => setShowLoopDrawer(false)}
+            >
+              <div
+                className="flex h-[90dvh] w-full flex-col overflow-hidden rounded-t-3xl border-t border-[#303542] bg-[#151821] pb-[env(safe-area-inset-bottom)] shadow-2xl md:h-full md:w-auto md:rounded-none md:border-t-0 md:pb-0 md:shadow-none"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex justify-center py-2 shrink-0 md:hidden">
+                  <span className="h-1 w-10 rounded-full bg-[#303542]" />
+                </div>
+                <LoopLibraryDrawer
+                  onClose={() => setShowLoopDrawer(false)}
+                  onAddLoopToTimeline={(loop) => handleAddLoopToTrack(selectedTrackId, loop, 0)}
+                />
+              </div>
             </div>
           )}
 
           {showPresetDrawer && (
-            <div className="fixed inset-0 z-40 md:static md:inset-auto md:z-auto flex">
-              <PresetLibraryDrawer
-                key={presetCategory}
-                selectedTrack={selectedTrack}
-                activeMasterPresetName={activeProject.master.presetName}
-                masterSettings={activeProject.master}
-                projectRootKey={activeProject.rootKey}
-                customPresets={customPresets}
-                initialCategory={presetCategory}
-                onClose={() => setShowPresetDrawer(false)}
-                onUpdateTrack={handleUpdateTrack}
-                onApplyTrackFx={handleApplyTrackFx}
-                onApplySynthTone={handleApplySynthTone}
-                onApplyMasterPreset={handleApplyMasterPreset}
-                onUpdateMaster={handleUpdateMaster}
-                onOpenSavePresetModal={(editing) => handleOpenSavePresetModal(selectedTrack, editing)}
-                onDuplicateCustomPreset={handleDuplicateCustomPreset}
-                onDeleteCustomPreset={handleDeleteCustomPreset}
-                onExportCustomPresets={handleExportCustomPresets}
-                onImportCustomPresets={handleImportCustomPresets}
-              />
+            <div
+              className="fixed inset-0 z-[60] flex items-end bg-black/65 backdrop-blur-xs md:static md:inset-auto md:z-auto md:block md:bg-transparent md:backdrop-blur-none"
+              onClick={() => setShowPresetDrawer(false)}
+            >
+              <div
+                className="flex h-[92dvh] w-full flex-col overflow-hidden rounded-t-3xl border-t border-[#303542] bg-[#151821] pb-[env(safe-area-inset-bottom)] shadow-2xl md:h-full md:w-auto md:rounded-none md:border-t-0 md:pb-0 md:shadow-none"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex justify-center py-2 shrink-0 md:hidden">
+                  <span className="h-1 w-10 rounded-full bg-[#303542]" />
+                </div>
+                <PresetLibraryDrawer
+                  key={presetCategory}
+                  selectedTrack={selectedTrack}
+                  activeMasterPresetName={activeProject.master.presetName}
+                  masterSettings={activeProject.master}
+                  projectRootKey={activeProject.rootKey}
+                  customPresets={customPresets}
+                  initialCategory={presetCategory}
+                  onClose={() => setShowPresetDrawer(false)}
+                  onUpdateTrack={handleUpdateTrack}
+                  onApplyTrackFx={handleApplyTrackFx}
+                  onApplySynthTone={handleApplySynthTone}
+                  onApplyMasterPreset={handleApplyMasterPreset}
+                  onUpdateMaster={handleUpdateMaster}
+                  onOpenSavePresetModal={(editing) => handleOpenSavePresetModal(selectedTrack, editing)}
+                  onDuplicateCustomPreset={handleDuplicateCustomPreset}
+                  onDeleteCustomPreset={handleDeleteCustomPreset}
+                  onExportCustomPresets={handleExportCustomPresets}
+                  onImportCustomPresets={handleImportCustomPresets}
+                />
+              </div>
             </div>
           )}
 

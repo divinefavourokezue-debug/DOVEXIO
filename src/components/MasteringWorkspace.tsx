@@ -141,27 +141,27 @@ export const MasteringWorkspace: React.FC<MasteringWorkspaceProps> = ({
   return (
     <div className="flex h-full min-h-0 flex-col bg-[#0B0D12] studio-grid-bg overflow-y-auto studio-scroll">
       {/* Top Mastering Console Header */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[#303542] bg-[#151821] px-5 py-3.5">
-        <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#EF4444]/15 text-[#EF4444]">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[#303542] bg-[#151821] px-3 py-3 sm:px-5 sm:py-3.5">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#EF4444]/15 text-[#EF4444]">
             <Sparkles className="h-4.5 w-4.5" />
           </div>
-          <div>
-            <h1 className="font-display text-base font-bold text-[#F1F3F9]">
+          <div className="min-w-0">
+            <h1 className="font-display text-sm sm:text-base font-bold text-[#F1F3F9] truncate">
               Mastering Console · {project.name}
             </h1>
-            <p className="text-xs text-[#9299AB]">
+            <p className="text-[11px] sm:text-xs text-[#9299AB] truncate">
               Active chain: <span className="text-[#F1F3F9] font-medium">{m.presetName || 'Custom Master'}</span> · {project.bpm} BPM · {project.rootKey} {project.scale.replace('_', ' ')}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="grid grid-cols-2 sm:flex w-full sm:w-auto items-center gap-2">
           {/* Before / After Bypass */}
           <button
             type="button"
             onClick={() => onUpdateMaster({ bypassMasterFx: !m.bypassMasterFx })}
-            className={`flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+            className={`col-span-2 sm:col-span-1 flex h-10 sm:h-9 items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
               !m.bypassMasterFx
                 ? 'border-[#22C55E]/60 bg-[#22C55E]/15 text-[#22C55E]'
                 : 'border-[#303542] bg-[#20242F] text-[#9299AB]'
@@ -175,7 +175,7 @@ export const MasteringWorkspace: React.FC<MasteringWorkspaceProps> = ({
           <button
             type="button"
             onClick={() => onUpdateMaster({ ...DEFAULT_MASTER, bypassMasterFx: false })}
-            className="flex h-9 items-center gap-1.5 rounded-lg border border-[#303542] bg-[#20242F] px-3 text-xs font-medium text-[#9299AB] hover:text-[#F1F3F9] transition-colors whitespace-nowrap"
+            className="flex h-10 sm:h-9 items-center justify-center gap-1.5 rounded-lg border border-[#303542] bg-[#20242F] px-3 text-xs font-medium text-[#9299AB] hover:text-[#F1F3F9] transition-colors whitespace-nowrap"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             <span>Reset</span>
@@ -184,7 +184,7 @@ export const MasteringWorkspace: React.FC<MasteringWorkspaceProps> = ({
           <button
             type="button"
             onClick={onOpenExport}
-            className="studio-brand-gradient flex h-9 items-center gap-1.5 rounded-lg px-4 text-xs font-semibold text-white hover:brightness-110 transition-all whitespace-nowrap"
+            className="studio-brand-gradient flex h-10 sm:h-9 items-center justify-center gap-1.5 rounded-lg px-4 text-xs font-semibold text-white hover:brightness-110 transition-all whitespace-nowrap"
           >
             <Download className="h-3.5 w-3.5" />
             <span>Export Master</span>
@@ -193,7 +193,7 @@ export const MasteringWorkspace: React.FC<MasteringWorkspaceProps> = ({
       </div>
 
       {/* Main Content */}
-      <div className="mx-auto w-full max-w-6xl p-4 sm:p-6 space-y-5">
+      <div className="mx-auto w-full max-w-6xl p-3 pb-8 sm:p-6 space-y-4 sm:space-y-5">
         {/* Row 1: Real-time Spectrum & Measured Acoustics + Smart Analyze Panel */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           {/* Live Meters & Spectrum */}
@@ -355,7 +355,7 @@ export const MasteringWorkspace: React.FC<MasteringWorkspaceProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-4 gap-2.5">
             {MASTERING_PROFILES.map((profile) => {
               const active =
                 !m.bypassMasterFx &&

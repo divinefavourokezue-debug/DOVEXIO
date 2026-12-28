@@ -123,7 +123,7 @@ export function createTrack(type: Track['type'], name: string, colorIndex = 0): 
     const preset = VOCAL_PRESETS.studio_warm;
     base.eq = { ...preset.eq };
     base.comp = { ...preset.comp };
-    base.gate = { enabled: true, thresholdDb: -46, releaseMs: 160 };
+    base.gate = { enabled: false, thresholdDb: -52, releaseMs: 220 };
     base.reverbSend = preset.reverbSend;
     base.delaySend = preset.delaySend;
     base.vocal = { ...preset.vocal };
@@ -162,7 +162,7 @@ export const PROJECT_TEMPLATES: ProjectTemplateMeta[] = [
     key: 'C Minor',
     rootKey: 'C',
     scale: 'minor',
-    description: 'Balanced 4-track arrangement ready for fresh recordings, loops, or beats.',
+    description: 'Completely empty studio canvas — add vocals, beats, audio, or synths yourself.',
     accentColor: '#3B82F6',
   },
   {
@@ -697,18 +697,13 @@ export function createProjectFromTemplate(templateId: TemplateId, customName?: s
     return { ...base, bpm: 138, rootKey: 'D', scale: 'minor', genre: 'trap', tracks: [vocal, drums, sub, bell] };
   }
 
-  // Blank Studio
+  // Blank Studio — starts empty so the user adds their own tracks
   return {
     ...base,
     bpm: 120,
     rootKey: 'C',
     scale: 'minor',
     genre: 'pop',
-    tracks: [
-      createTrack('vocal', 'Lead Vocal', 0),
-      createTrack('audio', 'Audio / Loop', 1),
-      createTrack('synth', 'Synth Keys', 2),
-      { ...createTrack('drum', 'Drum Machine', 3), clips: [] },
-    ],
+    tracks: [],
   };
 }

@@ -376,53 +376,53 @@ export const PresetLibraryDrawer: React.FC<PresetLibraryDrawerProps> = ({
     return (
       <div
         key={preset.id}
-        className="px-3 py-2.5 hover:bg-[#20242F]/70 transition-colors space-y-1.5"
+        className="px-3.5 py-3 sm:px-3 sm:py-2.5 hover:bg-[#20242F]/70 transition-colors space-y-2 sm:space-y-1.5"
       >
-        <div className="flex items-start justify-between gap-2">
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between sm:gap-2">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => handleToggleFav(preset.id)}
-                className={`shrink-0 transition-colors ${
+                className={`flex h-8 w-8 sm:h-auto sm:w-auto -ml-1.5 sm:ml-0 items-center justify-center rounded-lg sm:rounded-none shrink-0 transition-colors ${
                   isFav ? 'text-[#EF4444]' : 'text-[#646D82] hover:text-[#F1F3F9]'
                 }`}
                 aria-label={isFav ? 'Remove from favorites' : 'Add to favorites'}
               >
-                <Heart className={`h-3 w-3 ${isFav ? 'fill-current' : ''}`} />
+                <Heart className={`h-4 w-4 sm:h-3 sm:w-3 ${isFav ? 'fill-current' : ''}`} />
               </button>
-              <span className="truncate text-xs font-semibold text-[#F1F3F9]">
+              <span className="truncate text-sm sm:text-xs font-semibold text-[#F1F3F9]">
                 {preset.name}
               </span>
-              <span className="text-[10px] text-[#646D82] shrink-0">{preset.genre}</span>
+              <span className="text-[11px] sm:text-[10px] text-[#646D82] shrink-0">{preset.genre}</span>
             </div>
-            <p className="mt-0.5 text-[10px] leading-snug text-[#9299AB] line-clamp-2">
+            <p className="mt-0.5 text-xs sm:text-[10px] leading-snug text-[#9299AB] line-clamp-2">
               {preset.description}
             </p>
-            <div className="mt-1 font-mono text-[9px] text-[#60A5FA]/90 tabular-nums" style={{ fontStyle: 'normal' }}>
+            <div className="mt-1 font-mono text-[10px] sm:text-[9px] text-[#60A5FA]/90 tabular-nums" style={{ fontStyle: 'normal' }}>
               {summarizePreset(preset)}
             </div>
           </div>
 
-          <div className="flex flex-col gap-1 shrink-0">
+          <div className="flex items-center gap-2 sm:flex-col sm:items-stretch sm:gap-1 shrink-0">
             <button
               type="button"
               disabled={!selectedTrack}
               onClick={() => applyWithHistory(preset)}
-              className={`flex h-6.5 items-center justify-center gap-1 rounded-lg border px-2.5 text-[10px] font-semibold transition-colors disabled:opacity-35 ${
+              className={`flex h-10 sm:h-6.5 flex-1 sm:flex-initial items-center justify-center gap-1.5 sm:gap-1 rounded-xl sm:rounded-lg border px-3 sm:px-2.5 text-xs sm:text-[10px] font-semibold transition-colors disabled:opacity-35 ${
                 applied
                   ? 'border-[#22C55E] bg-[#22C55E]/15 text-[#22C55E]'
                   : 'border-[#303542] bg-[#0B0D12] text-[#F1F3F9] hover:border-[#3B82F6]'
               }`}
             >
-              {applied ? <Check className="h-3 w-3" /> : null}
+              {applied ? <Check className="h-3.5 w-3.5 sm:h-3 sm:w-3" /> : null}
               <span>{applied ? 'Active' : 'Apply'}</span>
             </button>
             {selectedTrack && onUpdateTrack && (
               <button
                 type="button"
                 onClick={() => startPreview(preset)}
-                className="flex h-5.5 items-center justify-center rounded-md border border-[#303542] bg-[#151821] px-2 text-[9px] text-[#9299AB] hover:border-[#3B82F6] hover:text-[#F1F3F9]"
+                className="flex h-10 sm:h-5.5 flex-1 sm:flex-initial items-center justify-center rounded-xl sm:rounded-md border border-[#303542] bg-[#151821] px-3 sm:px-2 text-xs sm:text-[9px] font-medium text-[#9299AB] hover:border-[#3B82F6] hover:text-[#F1F3F9]"
               >
                 Preview
               </button>
@@ -431,21 +431,21 @@ export const PresetLibraryDrawer: React.FC<PresetLibraryDrawerProps> = ({
         </div>
 
         {isCustom && (
-          <div className="flex items-center gap-1.5 pt-0.5">
+          <div className="grid grid-cols-3 sm:flex items-center gap-1.5 pt-0.5">
             <button
               type="button"
               onClick={() => onOpenSavePresetModal(preset)}
-              className="flex items-center gap-1 rounded border border-[#303542] bg-[#0B0D12] px-2 py-0.5 text-[10px] text-[#9299AB] hover:border-[#3B82F6] hover:text-[#F1F3F9]"
+              className="flex h-9 sm:h-auto items-center justify-center gap-1 rounded-lg sm:rounded border border-[#303542] bg-[#0B0D12] px-2 py-1 sm:py-0.5 text-xs sm:text-[10px] text-[#9299AB] hover:border-[#3B82F6] hover:text-[#F1F3F9]"
             >
-              <Pencil className="h-2.5 w-2.5" />
+              <Pencil className="h-3 w-3 sm:h-2.5 sm:w-2.5" />
               <span>Edit</span>
             </button>
             <button
               type="button"
               onClick={() => onDuplicateCustomPreset(preset.id)}
-              className="flex items-center gap-1 rounded border border-[#303542] bg-[#0B0D12] px-2 py-0.5 text-[10px] text-[#9299AB] hover:border-[#3B82F6] hover:text-[#F1F3F9]"
+              className="flex h-9 sm:h-auto items-center justify-center gap-1 rounded-lg sm:rounded border border-[#303542] bg-[#0B0D12] px-2 py-1 sm:py-0.5 text-xs sm:text-[10px] text-[#9299AB] hover:border-[#3B82F6] hover:text-[#F1F3F9]"
             >
-              <Copy className="h-2.5 w-2.5" />
+              <Copy className="h-3 w-3 sm:h-2.5 sm:w-2.5" />
               <span>Duplicate</span>
             </button>
             <button
@@ -458,13 +458,13 @@ export const PresetLibraryDrawer: React.FC<PresetLibraryDrawerProps> = ({
                   setConfirmDeleteId(preset.id);
                 }
               }}
-              className={`flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] transition-colors ${
+              className={`flex h-9 sm:h-auto items-center justify-center gap-1 rounded-lg sm:rounded border px-2 py-1 sm:py-0.5 text-xs sm:text-[10px] transition-colors ${
                 confirming
                   ? 'border-[#FF4057] bg-[#FF4057] font-semibold text-white'
                   : 'border-[#303542] bg-[#0B0D12] text-[#9299AB] hover:border-[#FF4057]/60 hover:text-[#FF4057]'
               }`}
             >
-              <Trash2 className="h-2.5 w-2.5" />
+              <Trash2 className="h-3 w-3 sm:h-2.5 sm:w-2.5" />
               <span>{confirming ? 'Confirm' : 'Delete'}</span>
             </button>
           </div>
@@ -474,17 +474,17 @@ export const PresetLibraryDrawer: React.FC<PresetLibraryDrawerProps> = ({
   };
 
   return (
-    <aside className="flex h-full w-full md:w-[390px] shrink-0 flex-col border-l border-[#303542] bg-[#151821]">
+    <aside className="flex h-full min-h-0 w-full md:w-[390px] shrink-0 flex-col md:border-l border-[#303542] bg-[#151821]">
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-[#303542] px-3.5 py-2.5">
+      <div className="flex shrink-0 items-center justify-between border-b border-[#303542] px-4 py-2.5 sm:px-3.5">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
-            <Sparkles className="h-3.5 w-3.5 text-[#3B82F6]" />
-            <h2 className="font-display text-sm font-semibold text-[#F1F3F9]">
+            <Sparkles className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-[#3B82F6]" />
+            <h2 className="font-display text-base sm:text-sm font-semibold text-[#F1F3F9]">
               FX &amp; Preset Suite
             </h2>
           </div>
-          <p className="truncate text-[10px] text-[#9299AB]">
+          <p className="truncate text-xs sm:text-[10px] text-[#9299AB]">
             {activeTab === 'mastering'
               ? 'Target: Master Bus (8 Profiles)'
               : selectedTrack
@@ -495,30 +495,30 @@ export const PresetLibraryDrawer: React.FC<PresetLibraryDrawerProps> = ({
         <button
           type="button"
           onClick={onClose}
-          className="rounded-lg p-1.5 text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9]"
+          className="flex h-9 w-9 sm:h-auto sm:w-auto items-center justify-center rounded-xl sm:rounded-lg p-1.5 text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9]"
           aria-label="Close FX and preset suite"
         >
-          <X className="h-4 w-4" />
+          <X className="h-5 w-5 sm:h-4 sm:w-4" />
         </button>
       </div>
 
       {/* Preview Revert Banner */}
       {previewBackup && (
-        <div className="flex items-center justify-between gap-2 border-b border-[#F59E0B]/40 bg-[#F59E0B]/12 px-3 py-1.5 text-[10px]">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#F59E0B]/40 bg-[#F59E0B]/12 px-3.5 py-2 sm:py-1.5 text-xs sm:text-[10px]">
           <span className="text-[#F1F3F9]">Previewing preset (non-destructive)</span>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2 sm:gap-1.5">
             <button
               type="button"
               onClick={revertPreview}
-              className="flex items-center gap-1 rounded border border-[#303542] bg-[#0B0D12] px-2 py-0.5 text-[#F1F3F9] hover:border-[#EF4444]"
+              className="flex h-8 sm:h-auto items-center gap-1 rounded-lg sm:rounded border border-[#303542] bg-[#0B0D12] px-3 sm:px-2 py-1 sm:py-0.5 text-[#F1F3F9] hover:border-[#EF4444]"
             >
-              <RotateCcw className="h-2.5 w-2.5" />
+              <RotateCcw className="h-3 w-3 sm:h-2.5 sm:w-2.5" />
               <span>Revert</span>
             </button>
             <button
               type="button"
               onClick={() => setPreviewBackup(null)}
-              className="rounded bg-[#22C55E] px-2 py-0.5 font-semibold text-[#0B0D12]"
+              className="h-8 sm:h-auto rounded-lg sm:rounded bg-[#22C55E] px-3 sm:px-2 py-1 sm:py-0.5 font-semibold text-[#0B0D12]"
             >
               Keep
             </button>
@@ -527,13 +527,13 @@ export const PresetLibraryDrawer: React.FC<PresetLibraryDrawerProps> = ({
       )}
 
       {/* Main Suite Tabs */}
-      <div className="flex items-center gap-1 overflow-x-auto border-b border-[#303542] bg-[#0B0D12] px-2.5 py-1.5 studio-scroll">
+      <div className="flex shrink-0 items-center gap-1.5 sm:gap-1 overflow-x-auto border-b border-[#303542] bg-[#0B0D12] px-3 py-2 sm:px-2.5 sm:py-1.5 studio-scroll snap-x">
         {SUITE_TABS.map((t) => (
           <button
             key={t.id}
             type="button"
             onClick={() => setActiveTab(t.id)}
-            className={`rounded-lg px-2 py-1 text-[10px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+            className={`min-h-[36px] sm:min-h-0 rounded-xl sm:rounded-lg px-3 py-1.5 sm:px-2 sm:py-1 text-xs sm:text-[10px] font-semibold transition-colors whitespace-nowrap shrink-0 snap-start ${
               activeTab === t.id
                 ? 'bg-[#3B82F6] text-white'
                 : 'bg-[#151821] text-[#9299AB] hover:text-[#F1F3F9]'
@@ -549,15 +549,15 @@ export const PresetLibraryDrawer: React.FC<PresetLibraryDrawerProps> = ({
       </div>
 
       {/* Toolbar: Search + Save/Import/Export */}
-      <div className="border-b border-[#303542] p-2.5 space-y-2">
-        <div className="flex items-center gap-1.5">
+      <div className="shrink-0 border-b border-[#303542] p-3 sm:p-2.5 space-y-2.5 sm:space-y-2">
+        <div className="flex items-center gap-2 sm:gap-1.5">
           <button
             type="button"
             disabled={!selectedTrack}
             onClick={() => onOpenSavePresetModal(null)}
-            className="flex h-7 flex-1 items-center justify-center gap-1 rounded-lg studio-brand-gradient px-2 text-[10px] font-semibold text-white hover:brightness-110 disabled:opacity-40 whitespace-nowrap"
+            className="flex h-10 sm:h-7 flex-1 items-center justify-center gap-1.5 sm:gap-1 rounded-xl sm:rounded-lg studio-brand-gradient px-3 sm:px-2 text-xs sm:text-[10px] font-semibold text-white hover:brightness-110 disabled:opacity-40 whitespace-nowrap"
           >
-            <Plus className="h-3 w-3" />
+            <Plus className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
             <span>Save Chain</span>
           </button>
           <input
@@ -574,25 +574,25 @@ export const PresetLibraryDrawer: React.FC<PresetLibraryDrawerProps> = ({
           <button
             type="button"
             onClick={() => importInputRef.current?.click()}
-            className="flex h-7 items-center gap-1 rounded-lg border border-[#303542] bg-[#20242F] px-2 text-[10px] text-[#9299AB] hover:border-[#3B82F6] hover:text-[#F1F3F9]"
+            className="flex h-10 sm:h-7 items-center gap-1.5 sm:gap-1 rounded-xl sm:rounded-lg border border-[#303542] bg-[#20242F] px-3 sm:px-2 text-xs sm:text-[10px] text-[#9299AB] hover:border-[#3B82F6] hover:text-[#F1F3F9]"
           >
-            <Upload className="h-3 w-3" />
+            <Upload className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
             <span>Import</span>
           </button>
           <button
             type="button"
             disabled={customPresets.length === 0}
             onClick={onExportCustomPresets}
-            className="flex h-7 items-center gap-1 rounded-lg border border-[#303542] bg-[#20242F] px-2 text-[10px] text-[#9299AB] hover:border-[#3B82F6] hover:text-[#F1F3F9] disabled:opacity-35"
+            className="flex h-10 sm:h-7 items-center gap-1.5 sm:gap-1 rounded-xl sm:rounded-lg border border-[#303542] bg-[#20242F] px-3 sm:px-2 text-xs sm:text-[10px] text-[#9299AB] hover:border-[#3B82F6] hover:text-[#F1F3F9] disabled:opacity-35"
           >
-            <Download className="h-3 w-3" />
+            <Download className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
             <span>Export</span>
           </button>
         </div>
 
         {(activeTab === 'presets' || activeTab === 'fx' || activeTab === 'autopitch' || activeTab === 'mine') && (
           <div className="relative">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#646D82]" />
+            <Search className="pointer-events-none absolute left-3 sm:left-2.5 top-1/2 h-4 w-4 sm:h-3.5 sm:w-3.5 -translate-y-1/2 text-[#646D82]" />
             <input
               type="text"
               value={query}
@@ -604,19 +604,19 @@ export const PresetLibraryDrawer: React.FC<PresetLibraryDrawerProps> = ({
                     ? 'Search 24 AutoPitch modes...'
                     : 'Search 58+ presets, genres, vibes...'
               }
-              className="h-8 w-full rounded-lg border border-[#303542] bg-[#0B0D12] pl-8 pr-3 text-xs text-[#F1F3F9] placeholder:text-[#646D82] focus:border-[#3B82F6] focus:outline-none"
+              className="h-10 sm:h-8 w-full rounded-xl sm:rounded-lg border border-[#303542] bg-[#0B0D12] pl-9 sm:pl-8 pr-3 text-base sm:text-xs text-[#F1F3F9] placeholder:text-[#646D82] focus:border-[#3B82F6] focus:outline-none"
             />
           </div>
         )}
 
         {activeTab === 'presets' && (
-          <div className="flex items-center gap-1 overflow-x-auto pb-0.5 studio-scroll">
+          <div className="flex items-center gap-1.5 sm:gap-1 overflow-x-auto pb-0.5 studio-scroll">
             {PRESET_CATS.map((cat) => (
               <button
                 key={cat.id}
                 type="button"
                 onClick={() => setCategory(cat.id)}
-                className={`rounded-md px-2 py-0.5 text-[10px] font-medium whitespace-nowrap shrink-0 ${
+                className={`min-h-[34px] sm:min-h-0 rounded-lg sm:rounded-md px-3 py-1 sm:px-2 sm:py-0.5 text-xs sm:text-[10px] font-medium whitespace-nowrap shrink-0 ${
                   category === cat.id
                     ? 'bg-[#EF4444] text-white'
                     : 'bg-[#20242F] text-[#9299AB] hover:text-[#F1F3F9]'
@@ -629,11 +629,11 @@ export const PresetLibraryDrawer: React.FC<PresetLibraryDrawerProps> = ({
         )}
 
         {activeTab === 'fx' && (
-          <div className="flex items-center gap-1 overflow-x-auto pb-0.5 studio-scroll">
+          <div className="flex items-center gap-1.5 sm:gap-1 overflow-x-auto pb-0.5 studio-scroll">
             <button
               type="button"
               onClick={() => setFxCat('all')}
-              className={`rounded-md px-2 py-0.5 text-[10px] font-medium whitespace-nowrap shrink-0 ${
+              className={`min-h-[34px] sm:min-h-0 rounded-lg sm:rounded-md px-3 py-1 sm:px-2 sm:py-0.5 text-xs sm:text-[10px] font-medium whitespace-nowrap shrink-0 ${
                 fxCat === 'all' ? 'bg-[#3B82F6] text-white' : 'bg-[#20242F] text-[#9299AB]'
               }`}
             >
@@ -644,7 +644,7 @@ export const PresetLibraryDrawer: React.FC<PresetLibraryDrawerProps> = ({
                 key={c.id}
                 type="button"
                 onClick={() => setFxCat(c.id)}
-                className={`rounded-md px-2 py-0.5 text-[10px] font-medium whitespace-nowrap shrink-0 ${
+                className={`min-h-[34px] sm:min-h-0 rounded-lg sm:rounded-md px-3 py-1 sm:px-2 sm:py-0.5 text-xs sm:text-[10px] font-medium whitespace-nowrap shrink-0 ${
                   fxCat === c.id ? 'bg-[#3B82F6] text-white' : 'bg-[#20242F] text-[#9299AB]'
                 }`}
               >
@@ -655,11 +655,11 @@ export const PresetLibraryDrawer: React.FC<PresetLibraryDrawerProps> = ({
         )}
 
         {activeTab === 'autopitch' && (
-          <div className="flex items-center gap-1 overflow-x-auto pb-0.5 studio-scroll">
+          <div className="flex items-center gap-1.5 sm:gap-1 overflow-x-auto pb-0.5 studio-scroll">
             <button
               type="button"
               onClick={() => setApGroup('all')}
-              className={`rounded-md px-2 py-0.5 text-[10px] font-medium whitespace-nowrap shrink-0 ${
+              className={`min-h-[34px] sm:min-h-0 rounded-lg sm:rounded-md px-3 py-1 sm:px-2 sm:py-0.5 text-xs sm:text-[10px] font-medium whitespace-nowrap shrink-0 ${
                 apGroup === 'all' ? 'bg-[#3B82F6] text-white' : 'bg-[#20242F] text-[#9299AB]'
               }`}
             >
@@ -670,7 +670,7 @@ export const PresetLibraryDrawer: React.FC<PresetLibraryDrawerProps> = ({
                 key={g.id}
                 type="button"
                 onClick={() => setApGroup(g.id)}
-                className={`rounded-md px-2 py-0.5 text-[10px] font-medium whitespace-nowrap shrink-0 ${
+                className={`min-h-[34px] sm:min-h-0 rounded-lg sm:rounded-md px-3 py-1 sm:px-2 sm:py-0.5 text-xs sm:text-[10px] font-medium whitespace-nowrap shrink-0 ${
                   apGroup === g.id ? 'text-white' : 'bg-[#20242F] text-[#9299AB]'
                 }`}
                 style={apGroup === g.id ? { backgroundColor: g.color } : undefined}
@@ -683,7 +683,7 @@ export const PresetLibraryDrawer: React.FC<PresetLibraryDrawerProps> = ({
       </div>
 
       {/* Main Content Area */}
-      <div className="flex-1 overflow-y-auto studio-scroll">
+      <div className="flex-1 min-h-0 overflow-y-auto studio-scroll overscroll-contain pb-6 sm:pb-2">
         {/* PRESET LIBRARY TAB */}
         {activeTab === 'presets' && (
           <div className="divide-y divide-[#303542]/70">
@@ -800,9 +800,9 @@ export const PresetLibraryDrawer: React.FC<PresetLibraryDrawerProps> = ({
                         type="button"
                         disabled={!selectedTrack || !onUpdateTrack}
                         onClick={() => addEffectToTrack(fx.id)}
-                        className="flex h-7 items-center gap-1 rounded-lg border border-[#303542] bg-[#151821] px-2.5 text-[10px] font-semibold text-[#F1F3F9] hover:border-[#3B82F6] disabled:opacity-35 shrink-0"
+                        className="flex h-9 sm:h-7 items-center gap-1 rounded-xl sm:rounded-lg border border-[#303542] bg-[#151821] px-3 sm:px-2.5 text-xs sm:text-[10px] font-semibold text-[#F1F3F9] hover:border-[#3B82F6] disabled:opacity-35 shrink-0"
                       >
-                        <Plus className="h-3 w-3" />
+                        <Plus className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
                         <span>Add</span>
                       </button>
                     </div>
@@ -867,7 +867,7 @@ export const PresetLibraryDrawer: React.FC<PresetLibraryDrawerProps> = ({
                 </label>
               </div>
 
-              <div className="grid grid-cols-4 gap-1 py-1">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-1 py-1.5 sm:py-1 justify-items-center">
                 <RotaryKnob
                   label="Strength"
                   size="sm"
@@ -937,7 +937,7 @@ export const PresetLibraryDrawer: React.FC<PresetLibraryDrawerProps> = ({
             </div>
 
             {/* 24 AutoPitch Mode Cards */}
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2 sm:gap-1.5">
               {filteredAutoPitch.map((ef) => {
                 const groupMeta = AUTOPITCH_GROUPS.find((g) => g.id === ef.group);
                 const isActive = activeAutoPitch.effectId === ef.id;
@@ -995,7 +995,7 @@ export const PresetLibraryDrawer: React.FC<PresetLibraryDrawerProps> = ({
                     <span>{masterSettings.bypassMasterFx ? 'Before (Bypass)' : 'After (Active)'}</span>
                   </button>
                 </div>
-                <div className="grid grid-cols-3 gap-1">
+                <div className="grid grid-cols-3 gap-2 sm:gap-1 justify-items-center">
                   <RotaryKnob
                     label="Intensity"
                     size="sm"
@@ -1037,7 +1037,7 @@ export const PresetLibraryDrawer: React.FC<PresetLibraryDrawerProps> = ({
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2">
               {MASTERING_PROFILES.map((mp) => {
                 const isActive =
                   masterSettings?.profileId === mp.id || activeMasterPresetName === mp.name;

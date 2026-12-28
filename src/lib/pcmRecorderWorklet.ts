@@ -1,7 +1,8 @@
 /**
  * Lossless 32-bit Float PCM AudioWorklet vocal recorder.
  * Captures uncompressed raw microphone audio directly on the audio rendering thread
- * (zero Opus/WebM compression loss), then outputs a studio 24-bit PCM WAV Blob + AudioBuffer.
+ * in batched 2048-sample chunks (16x fewer postMessage transfers to prevent crackling/dropouts),
+ * then outputs a studio 24-bit PCM WAV Blob + AudioBuffer.
  * Always stores the clean dry vocal so AutoPitch, Gate, EQ, and De-Esser remain non-destructive.
  */
 
@@ -13,14 +14,38 @@ class StemlinePcmRecorder extends AudioWorkletProcessor {
   constructor() {
     super();
     this.recording = false;
+    this.batchSize = 2048;
+    this.bufL = new Float32Array(this.batchSize);
+    this.bufR = new Float32Array(this.batchSize);
+    this.fill = 0;
+    this.hasStereo = false;
+
     this.port.onmessage = (ev) => {
       if (ev.data && ev.data.type === 'start') {
+        this.fill = 0;
+        this.hasStereo = false;
         this.recording = true;
       } else if (ev.data && ev.data.type === 'stop') {
         this.recording = false;
+        this.flush();
         this.port.postMessage({ type: 'stopped' });
       }
     };
+  }
+
+  flush() {
+    if (this.fill <= 0) return;
+    const len = this.fill;
+    const outL = new Float32Array(len);
+    outL.set(this.bufL.subarray(0, len));
+    if (this.hasStereo) {
+      const outR = new Float32Array(len);
+      outR.set(this.bufR.subarray(0, len));
+      this.port.postMessage({ type: 'chunk', ch0: outL, ch1: outR }, [outL.buffer, outR.buffer]);
+    } else {
+      this.port.postMessage({ type: 'chunk', ch0: outL }, [outL.buffer]);
+    }
+    this.fill = 0;
   }
 
   process(inputs) {
@@ -29,15 +54,25 @@ class StemlinePcmRecorder extends AudioWorkletProcessor {
     if (!input || input.length === 0 || !input[0]) return true;
     const ch0 = input[0];
     const ch1 = input.length > 1 && input[1] ? input[1] : null;
-    // Clone so buffers aren't mutated by the audio thread after transfer
-    const copy0 = new Float32Array(ch0.length);
-    copy0.set(ch0);
-    if (ch1) {
-      const copy1 = new Float32Array(ch1.length);
-      copy1.set(ch1);
-      this.port.postMessage({ type: 'chunk', ch0: copy0, ch1: copy1 }, [copy0.buffer, copy1.buffer]);
-    } else {
-      this.port.postMessage({ type: 'chunk', ch0: copy0 }, [copy0.buffer]);
+    if (ch1) this.hasStereo = true;
+
+    let idx = 0;
+    const len = ch0.length;
+    while (idx < len) {
+      const take = Math.min(this.batchSize - this.fill, len - idx);
+      for (let i = 0; i < take; i++) {
+        const s0 = ch0[idx + i];
+        this.bufL[this.fill + i] = Number.isFinite(s0) ? s0 : 0;
+        if (this.hasStereo) {
+          const s1 = ch1 ? ch1[idx + i] : s0;
+          this.bufR[this.fill + i] = Number.isFinite(s1) ? s1 : 0;
+        }
+      }
+      this.fill += take;
+      idx += take;
+      if (this.fill >= this.batchSize) {
+        this.flush();
+      }
     }
     return true;
   }

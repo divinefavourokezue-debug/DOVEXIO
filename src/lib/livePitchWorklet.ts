@@ -1,10 +1,11 @@
 /**
  * Real-time AudioWorklet DSP for vocal tracking & playback:
- *  1. `StemlineVocalProcessor`: 48 Hz rumble blocker + hysteresis Noise Gate +
- *     zero-allocation YIN CMND AutoPitch with median stability, unvoiced sibilant bypass,
- *     latency-aligned dry/wet blending, and smooth zero-comb bypass when on-pitch.
- *  2. `StemlineTrackGateProcessor`: zero-latency playback/track Noise Gate & rumble blocker
- *     so recorded dry vocal takes are gated consistently during real-time playback too.
+ *  1. `StemlineVocalProcessor`: 48 Hz rumble blocker + smooth hysteresis downward expander/gate +
+ *     2x-downsampled zero-allocation YIN CMND AutoPitch (8x lower CPU to prevent audio underruns),
+ *     semitone boundary hysteresis, 42ms dual-head Hann granular shifter with cubic Hermite
+ *     interpolation, and phase-aligned dry/wet blending (zero comb-filtering or zipper clicks).
+ *  2. `StemlineTrackGateProcessor`: zero-latency playback/track downward expander & rumble guard
+ *     with gentle hysteresis so soft vocal phrases never chop or crackle.
  */
 
 import { RootKey, ScaleType } from '../types/studio';
@@ -15,11 +16,11 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
   static get parameterDescriptors() {
     return [
       { name: 'gateEnabled', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
-      { name: 'gateThresholdDb', defaultValue: -46, minValue: -64, maxValue: -8, automationRate: 'k-rate' },
-      { name: 'gateReleaseMs', defaultValue: 160, minValue: 20, maxValue: 500, automationRate: 'k-rate' },
+      { name: 'gateThresholdDb', defaultValue: -52, minValue: -64, maxValue: -8, automationRate: 'k-rate' },
+      { name: 'gateReleaseMs', defaultValue: 220, minValue: 20, maxValue: 500, automationRate: 'k-rate' },
       { name: 'pitchEnabled', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
-      { name: 'retuneSpeed', defaultValue: 0.3, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
-      { name: 'pitchMix', defaultValue: 0.85, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      { name: 'retuneSpeed', defaultValue: 0.45, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      { name: 'pitchMix', defaultValue: 0.75, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
     ];
   }
 
@@ -32,45 +33,49 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
     this.hpPrevY = 0;
     this.hpAlpha = Math.exp((-2 * Math.PI * 48) / sampleRate);
 
-    // Hysteresis Noise Gate state
+    // Smooth downward expander / Noise Gate state
     this.envRms = 0;
     this.gateGain = 1;
     this.gateIsOpen = true;
     this.holdSamples = 0;
     this.lastGateOpen = true;
 
-    // Pre-allocated YIN pitch analysis buffers (ZERO GC allocations inside process())
+    // Pre-allocated 2x-downsampled YIN pitch buffers (ZERO GC allocations inside process())
+    // Running YIN at half sample rate with a 512-sample hop cuts real-time audio-thread CPU ~8x
     this.detectSize = 1536;
+    this.dsSize = 768;
+    this.dsSr = sampleRate * 0.5;
     this.detectBuf = new Float32Array(this.detectSize);
-    this.orderedBuf = new Float32Array(this.detectSize);
-    this.maxLag = Math.min(Math.floor(this.detectSize / 2) - 2, Math.floor(sampleRate / 70));
-    this.yinDiff = new Float32Array(this.maxLag + 2);
+    this.dsBuf = new Float32Array(this.dsSize);
+    this.maxLag = Math.min(Math.floor(this.dsSize / 2) - 2, Math.floor(this.dsSr / 70));
     this.yinCmnd = new Float32Array(this.maxLag + 2);
     this.detectIdx = 0;
     this.detectHop = 0;
 
-    // Median & hangover pitch stability state
+    // Median & semitone hysteresis stability state
     this.freqHist = [0, 0, 0];
     this.freqHistIdx = 0;
     this.lastValidMidi = 0;
+    this.lastSnappedMidi = -999;
     this.unvoicedHops = 999;
 
     this.currentRatio = 1;
     this.targetRatio = 1;
     this.shiftEngage = 0;
 
-    // Circular buffer for latency-matched dry & dual-head Hann granular shifter
-    this.ringSize = 4096;
+    // Circular buffer for latency-matched dry & 42ms dual-head Hann cubic granular shifter
+    this.ringSize = 8192;
     this.ringMask = this.ringSize - 1;
     this.ring = new Float32Array(this.ringSize);
     this.writePos = 0;
-    this.grainSize = Math.max(512, Math.floor(sampleRate * 0.024));
+    this.grainSize = Math.max(1024, Math.min(3072, Math.floor(sampleRate * 0.042)));
     this.phase = 0;
     this.reportedCount = 0;
 
     this.port.onmessage = (ev) => {
       if (ev.data && Array.isArray(ev.data.scaleClasses) && ev.data.scaleClasses.length > 0) {
         this.scaleClasses = ev.data.scaleClasses;
+        this.lastSnappedMidi = -999;
       }
     };
   }
@@ -85,12 +90,12 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
       if (i > 0 && (v >= 0) !== (buf[i - 1] >= 0)) zcrCount++;
     }
     const rms = Math.sqrt(rmsSq / len);
-    if (rms < 0.014) return null;
+    if (rms < 0.012) return null;
 
     // Bypass unvoiced sibilance & consonants ("s", "t", "f", breath)
-    if (zcrCount / Math.max(1, len - 1) > 0.24) return null;
+    if (zcrCount / Math.max(1, len - 1) > 0.28) return null;
 
-    const minLag = Math.max(12, Math.floor(sampleRate / 1000));
+    const minLag = Math.max(6, Math.floor(this.dsSr / 1000));
     const maxLag = this.maxLag;
     if (maxLag <= minLag + 2) return null;
 
@@ -119,7 +124,7 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
     }
 
     if (tauEstimate < 0) {
-      let minVal = 0.24;
+      let minVal = 0.22;
       for (let tau = minLag; tau < maxLag; tau++) {
         if (cmnd[tau] < minVal) {
           minVal = cmnd[tau];
@@ -140,7 +145,7 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
       }
     }
     if (betterTau <= 0) return null;
-    return sampleRate / betterTau;
+    return this.dsSr / betterTau;
   }
 
   median3(a, b, c) {
@@ -167,18 +172,38 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
         }
       }
     }
+    // Semitone boundary hysteresis (±0.14 semi) stops vibrato from fluttering between two notes
+    if (this.lastSnappedMidi !== -999 && bestMidi !== this.lastSnappedMidi) {
+      const prevDist = Math.abs(this.lastSnappedMidi - midi);
+      if (prevDist - bestDist < 0.14) {
+        bestMidi = this.lastSnappedMidi;
+      }
+    }
+    this.lastSnappedMidi = bestMidi;
     const diffSemis = Math.max(-4, Math.min(4, bestMidi - midi));
     return Math.pow(2, diffSemis / 12);
   }
 
-  readRingLinear(pos) {
+  // 4-point cubic Hermite interpolation eliminates linear-interpolation grain raspiness
+  readRingCubic(pos) {
     const len = this.ringSize;
+    const mask = this.ringMask;
     let p = pos % len;
     if (p < 0) p += len;
-    const i0 = Math.floor(p) & this.ringMask;
-    const i1 = (i0 + 1) & this.ringMask;
-    const frac = p - Math.floor(p);
-    return this.ring[i0] * (1 - frac) + this.ring[i1] * frac;
+    const i1 = Math.floor(p) & mask;
+    const t = p - Math.floor(p);
+    const i0 = (i1 - 1) & mask;
+    const i2 = (i1 + 1) & mask;
+    const i3 = (i1 + 2) & mask;
+    const y0 = this.ring[i0];
+    const y1 = this.ring[i1];
+    const y2 = this.ring[i2];
+    const y3 = this.ring[i3];
+    const c0 = y1;
+    const c1 = 0.5 * (y2 - y0);
+    const c2 = y0 - 2.5 * y1 + 2 * y2 - 0.5 * y3;
+    const c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+    return ((c3 * t + c2) * t + c1) * t + c0;
   }
 
   process(inputs, outputs, parameters) {
@@ -194,29 +219,31 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
     const gateEnabled = parameters.gateEnabled[0] >= 0.5;
     const gateThreshDb = parameters.gateThresholdDb[0];
     const openThreshLin = Math.pow(10, gateThreshDb / 20);
-    const closeThreshLin = openThreshLin * 0.62; // ~4.1 dB hysteresis prevents chatter
+    const closeThreshLin = openThreshLin * 0.5; // ~6 dB hysteresis prevents choppy chatter
     const gateReleaseMs = parameters.gateReleaseMs[0];
     const pitchEnabled = parameters.pitchEnabled[0] >= 0.5;
     const retuneSpeed = parameters.retuneSpeed[0];
     const pitchMix = parameters.pitchMix[0];
 
-    const attackCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.004));
+    const attackCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.005));
     const releaseCoeff = Math.exp(-1 / Math.max(1, (sampleRate * gateReleaseMs) / 1000));
-    const envCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.012));
-    const holdMax = Math.floor(sampleRate * 0.075);
+    const envCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.015));
+    const holdMax = Math.floor(sampleRate * 0.11);
 
-    const ratioAlpha = 0.003 + (1 - retuneSpeed) * 0.055;
-    const engageAlpha = Math.exp(-1 / Math.max(1, sampleRate * 0.018));
+    const ratioAlpha = 0.002 + (1 - retuneSpeed) * 0.032;
+    const engageAlpha = Math.exp(-1 / Math.max(1, sampleRate * 0.025));
+    const dryDelay = 32 + 0.5 * this.grainSize;
 
     for (let i = 0; i < blockLen; i++) {
-      // Subsonic 48 Hz high-pass rumble blocker
-      const rawIn = inCh[i];
+      // Subsonic 48 Hz high-pass rumble blocker with NaN protection
+      let rawIn = inCh[i];
+      if (!Number.isFinite(rawIn)) rawIn = 0;
       const hpOut = this.hpAlpha * (this.hpPrevY + rawIn - this.hpPrevX);
       this.hpPrevX = rawIn;
       this.hpPrevY = hpOut;
       let x = hpOut;
 
-      // 1. Musical Downward Expander / Noise Gate with hysteresis
+      // 1. Gentle Downward Expander / Noise Gate with hysteresis
       const absX = Math.abs(x);
       this.envRms = envCoeff * this.envRms + (1 - envCoeff) * absX;
 
@@ -237,8 +264,8 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
         if (this.gateIsOpen) {
           this.gateGain = attackCoeff * this.gateGain + (1 - attackCoeff) * 1.0;
         } else {
-          // Smooth -36 dB downward expansion floor avoids abrupt pumping/cutoff clicks
-          this.gateGain = releaseCoeff * this.gateGain + (1 - releaseCoeff) * 0.015;
+          // Smooth -28 dB downward expansion floor avoids hard cutoff clicks on soft syllables
+          this.gateGain = releaseCoeff * this.gateGain + (1 - releaseCoeff) * 0.04;
         }
         x *= this.gateGain;
       } else {
@@ -246,7 +273,7 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
         this.gateGain = 1.0;
       }
 
-      // 2. Write gated vocal into ring buffer
+      // 2. Write signal into circular buffer
       this.ring[this.writePos] = x;
 
       if (pitchEnabled) {
@@ -255,35 +282,61 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
         if (this.detectIdx >= this.detectSize) this.detectIdx = 0;
         this.detectHop++;
 
-        if (this.detectHop >= 256) {
+        if (this.detectHop >= 512) {
           this.detectHop = 0;
-          const part = this.detectSize - this.detectIdx;
-          this.orderedBuf.set(this.detectBuf.subarray(this.detectIdx), 0);
-          this.orderedBuf.set(this.detectBuf.subarray(0, this.detectIdx), part);
-
-          const rawHz = this.detectPitchYin(this.orderedBuf);
-          if (rawHz && rawHz > 65 && rawHz < 1050) {
-            this.freqHist[this.freqHistIdx] = rawHz;
-            this.freqHistIdx = (this.freqHistIdx + 1) % 3;
-            const medHz =
-              this.freqHist[0] > 0 && this.freqHist[1] > 0 && this.freqHist[2] > 0
-                ? this.median3(this.freqHist[0], this.freqHist[1], this.freqHist[2])
-                : rawHz;
-
-            const medMidi = 69 + 12 * Math.log2(medHz / 440);
-            // Reject sudden single-hop octave glitches (> 7 semitones jump without sustain)
-            if (this.lastValidMidi === 0 || Math.abs(medMidi - this.lastValidMidi) < 7 || this.unvoicedHops > 10) {
-              this.lastValidMidi = medMidi;
-              this.targetRatio = this.snapRatio(medHz);
+          if (this.envRms >= 0.008) {
+            // Downsample 2x with simple anti-alias box filter for ~8x lower CPU load
+            const dSize = this.detectSize;
+            let rIdx = this.detectIdx;
+            for (let k = 0; k < this.dsSize; k++) {
+              const s0 = this.detectBuf[rIdx];
+              rIdx++;
+              if (rIdx >= dSize) rIdx = 0;
+              const s1 = this.detectBuf[rIdx];
+              rIdx++;
+              if (rIdx >= dSize) rIdx = 0;
+              this.dsBuf[k] = 0.5 * (s0 + s1);
             }
-            this.unvoicedHops = 0;
+
+            const rawHz = this.detectPitchYin(this.dsBuf);
+            if (rawHz && rawHz > 65 && rawHz < 1050) {
+              this.freqHist[this.freqHistIdx] = rawHz;
+              this.freqHistIdx = (this.freqHistIdx + 1) % 3;
+              const medHz =
+                this.freqHist[0] > 0 && this.freqHist[1] > 0 && this.freqHist[2] > 0
+                  ? this.median3(this.freqHist[0], this.freqHist[1], this.freqHist[2])
+                  : rawHz;
+
+              const medMidi = 69 + 12 * Math.log2(medHz / 440);
+              if (
+                this.lastValidMidi === 0 ||
+                Math.abs(medMidi - this.lastValidMidi) < 7 ||
+                this.unvoicedHops > 6
+              ) {
+                this.lastValidMidi = medMidi;
+                this.targetRatio = this.snapRatio(medHz);
+              }
+              this.unvoicedHops = 0;
+            } else {
+              this.unvoicedHops++;
+              if (this.unvoicedHops > 14) {
+                this.targetRatio = 1.0;
+                if (this.unvoicedHops > 40) {
+                  this.lastValidMidi = 0;
+                  this.lastSnappedMidi = -999;
+                  this.freqHist[0] = 0;
+                  this.freqHist[1] = 0;
+                  this.freqHist[2] = 0;
+                }
+              }
+            }
           } else {
             this.unvoicedHops++;
-            // Hold last pitched correction briefly (~150 ms) over consonants before gliding back to 1.0
-            if (this.unvoicedHops > 28) {
+            if (this.unvoicedHops > 14) {
               this.targetRatio = 1.0;
-              if (this.unvoicedHops > 80) {
+              if (this.unvoicedHops > 40) {
                 this.lastValidMidi = 0;
+                this.lastSnappedMidi = -999;
                 this.freqHist[0] = 0;
                 this.freqHist[1] = 0;
                 this.freqHist[2] = 0;
@@ -293,12 +346,13 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
         }
 
         this.currentRatio += (this.targetRatio - this.currentRatio) * ratioAlpha;
-        const needsShift = Math.abs(1 - this.currentRatio) > 0.0018;
+        const needsShift = Math.abs(1 - this.currentRatio) > 0.0025;
         const engageTarget = needsShift ? 1.0 : 0.0;
         this.shiftEngage = engageAlpha * this.shiftEngage + (1 - engageAlpha) * engageTarget;
 
-        // Smoothly crossfade out of shifter when already in tune (eliminates static delay comb filter!)
-        if (this.shiftEngage > 0.001) {
+        // Constant latency-aligned dry tap prevents ANY comb-filtering when engaging/disengaging pitch shift
+        const dryAligned = this.readRingCubic(this.writePos - dryDelay);
+        if (this.shiftEngage > 0.002 && pitchMix > 0.002) {
           const delta = 1 - this.currentRatio;
           this.phase = (this.phase + delta / this.grainSize) % 1;
           if (this.phase < 0) this.phase += 1;
@@ -310,17 +364,22 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
 
           const read1 = this.writePos - 32 - p1 * this.grainSize;
           const read2 = this.writePos - 32 - p2 * this.grainSize;
-          const wet = this.readRingLinear(read1) * w1 + this.readRingLinear(read2) * w2;
-          // Phase-aligned dry tap matches average grain group delay so pitchMix < 1 never combs
-          const dryAligned = this.readRingLinear(this.writePos - 32 - 0.5 * this.grainSize);
-          const shiftedOut = dryAligned * (1 - pitchMix) + wet * pitchMix;
-          x = x * (1 - this.shiftEngage) + shiftedOut * this.shiftEngage;
+          const wet = this.readRingCubic(read1) * w1 + this.readRingCubic(read2) * w2;
+          const blend = pitchMix * this.shiftEngage;
+          x = dryAligned * (1 - blend) + wet * blend;
+        } else {
+          x = dryAligned;
         }
       } else {
         this.currentRatio = 1.0;
         this.targetRatio = 1.0;
         this.shiftEngage = 0.0;
+        this.lastSnappedMidi = -999;
       }
+
+      if (x > 1) x = 1;
+      else if (x < -1) x = -1;
+      else if (!Number.isFinite(x)) x = 0;
 
       this.writePos = (this.writePos + 1) & this.ringMask;
       outL[i] = x;
@@ -345,8 +404,8 @@ class StemlineTrackGateProcessor extends AudioWorkletProcessor {
   static get parameterDescriptors() {
     return [
       { name: 'gateEnabled', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
-      { name: 'gateThresholdDb', defaultValue: -46, minValue: -64, maxValue: -8, automationRate: 'k-rate' },
-      { name: 'gateReleaseMs', defaultValue: 160, minValue: 20, maxValue: 500, automationRate: 'k-rate' },
+      { name: 'gateThresholdDb', defaultValue: -52, minValue: -64, maxValue: -8, automationRate: 'k-rate' },
+      { name: 'gateReleaseMs', defaultValue: 220, minValue: 20, maxValue: 500, automationRate: 'k-rate' },
     ];
   }
 
@@ -377,12 +436,12 @@ class StemlineTrackGateProcessor extends AudioWorkletProcessor {
     }
 
     const openThreshLin = Math.pow(10, parameters.gateThresholdDb[0] / 20);
-    const closeThreshLin = openThreshLin * 0.62;
+    const closeThreshLin = openThreshLin * 0.5;
     const gateReleaseMs = parameters.gateReleaseMs[0];
-    const attackCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.004));
+    const attackCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.005));
     const releaseCoeff = Math.exp(-1 / Math.max(1, (sampleRate * gateReleaseMs) / 1000));
-    const envCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.012));
-    const holdMax = Math.floor(sampleRate * 0.075);
+    const envCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.015));
+    const holdMax = Math.floor(sampleRate * 0.11);
 
     const inL = input[0];
     const inR = input[1] || null;
@@ -411,7 +470,7 @@ class StemlineTrackGateProcessor extends AudioWorkletProcessor {
       if (this.gateIsOpen) {
         this.gateGain = attackCoeff * this.gateGain + (1 - attackCoeff) * 1.0;
       } else {
-        this.gateGain = releaseCoeff * this.gateGain + (1 - releaseCoeff) * 0.015;
+        this.gateGain = releaseCoeff * this.gateGain + (1 - releaseCoeff) * 0.04;
       }
 
       outL[i] = inL[i] * this.gateGain;

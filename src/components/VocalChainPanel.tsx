@@ -116,7 +116,7 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
   const [showLatencyPop, setShowLatencyPop] = useState(false);
   const [processing, setProcessing] = useState<'tune' | 'reverse' | 'restore' | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [rackView, setRackView] = useState<'channel' | 'fx_chain' | 'autopitch'>('channel');
+  const [rackView, setRackView] = useState<'easy' | 'channel' | 'fx_chain' | 'autopitch'>('easy');
   const [apGroup, setApGroup] = useState<AutoPitchGroup>('essentials');
   const [detectStatus, setDetectStatus] = useState<string | null>(null);
 
@@ -453,11 +453,12 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
             <span>{allBypassed ? 'Chain Bypassed (A)' : 'Vocal Chain On (B)'}</span>
           </button>
 
-          {/* View Switcher: Channel Rack / FX Chain / AutoPitch */}
+          {/* View Switcher: Easy Mix / Pro Rack / FX Chain / AutoPitch */}
           <div className="flex items-center rounded-lg border border-[#303542] bg-[#0B0D12] p-0.5 shrink-0">
             {(
               [
-                { id: 'channel', label: 'Channel' },
+                { id: 'easy', label: 'Easy Mix' },
+                { id: 'channel', label: 'Pro Rack' },
                 { id: 'fx_chain', label: `FX Chain${vocalTrack.fxChain?.length ? ` (${vocalTrack.fxChain.length})` : ''}` },
                 { id: 'autopitch', label: 'AutoPitch' },
               ] as const
@@ -627,13 +628,13 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
             <button
               type="button"
               onClick={() => void toggleMic()}
-              className={`flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-semibold transition-colors ${
+              className={`flex h-9 sm:h-7 items-center gap-1.5 rounded-lg px-3 sm:px-2.5 text-xs sm:text-[11px] font-semibold transition-colors whitespace-nowrap ${
                 micEnabled
                   ? 'bg-[#FF4057] text-white'
                   : 'border border-[#303542] bg-[#20242F] text-[#F1F3F9] hover:border-[#EF4444]'
               }`}
             >
-              {micEnabled ? <Mic className="h-3 w-3" /> : <MicOff className="h-3 w-3" />}
+              {micEnabled ? <Mic className="h-3.5 w-3.5 sm:h-3 sm:w-3" /> : <MicOff className="h-3.5 w-3.5 sm:h-3 sm:w-3" />}
               <span>{micEnabled ? 'Mic Live' : 'Enable Mic'}</span>
             </button>
             <button
@@ -644,7 +645,7 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
                 setMonitorOn(next);
                 audioEngine.setMicMonitor(next);
               }}
-              className={`flex h-7 w-7 items-center justify-center rounded-lg border transition-colors disabled:opacity-35 ${
+              className={`flex h-9 w-9 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg border transition-colors disabled:opacity-35 ${
                 monitorOn
                   ? 'border-[#22C55E] bg-[#22C55E]/20 text-[#22C55E]'
                   : 'border-[#303542] bg-[#0B0D12] text-[#9299AB]'
@@ -652,14 +653,14 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
               title="Toggle live headphone monitoring"
               aria-label="Toggle live FX monitoring"
             >
-              <Headphones className="h-3.5 w-3.5" />
+              <Headphones className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
             </button>
 
             <div className="relative">
               <button
                 type="button"
                 onClick={() => setShowLatencyPop((v) => !v)}
-                className="flex h-7 items-center gap-1 rounded-lg border border-[#303542] bg-[#0B0D12] px-2 font-mono text-[10px] text-[#9299AB] hover:border-[#3B82F6] whitespace-nowrap"
+                className="flex h-9 sm:h-7 items-center gap-1 rounded-lg border border-[#303542] bg-[#0B0D12] px-2.5 sm:px-2 font-mono text-[11px] sm:text-[10px] text-[#9299AB] hover:border-[#3B82F6] whitespace-nowrap"
               >
                 <span className={losslessPcm ? 'text-[#22C55E]' : 'text-[#60A5FA]'}>
                   {losslessPcm ? '24b WAV' : 'Print FX'}
@@ -668,7 +669,7 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
                 <span>{latencyMs}ms</span>
               </button>
               {showLatencyPop && (
-                <div className="absolute right-0 top-8 z-30 w-64 rounded-xl border border-[#303542] bg-[#20242F] p-3.5 shadow-2xl space-y-2.5 text-[11px]">
+                <div className="absolute right-0 top-10 sm:top-8 z-30 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-[#303542] bg-[#20242F] p-3.5 shadow-2xl space-y-2.5 text-[11px]">
                   <div className="flex items-center justify-between">
                     <span className="font-semibold text-[#F1F3F9]">Studio Capture</span>
                     <button
@@ -781,8 +782,297 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
         })}
       </div>
 
-      {/* Active Workspace Body: Channel Rack, FX Chain Editor, or AutoPitch 24-Mode Engine */}
-      {rackView === 'fx_chain' ? (
+      {/* Active Workspace Body: Easy Mix, Channel Rack, FX Chain Editor, or AutoPitch 24-Mode Engine */}
+      {rackView === 'easy' ? (
+        <div className="flex-1 min-h-0 overflow-y-auto studio-scroll studio-grid-bg p-3.5 sm:p-4">
+          <div className="mx-auto max-w-4xl grid grid-cols-1 lg:grid-cols-[1.35fr_1fr] gap-3.5">
+            {/* 4 Plain-English Vocal Polish Controls */}
+            <div className="rounded-2xl border border-[#303542] bg-[#151821]/95 p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#303542] pb-2.5">
+                <div>
+                  <div className="text-sm font-semibold text-[#F1F3F9]">Easy Vocal Mix</div>
+                  <div className="text-[11px] text-[#9299AB]">
+                    Shape clarity, punch, and space with 4 simple controls.
+                  </div>
+                </div>
+                {onOpenVocalPresets && (
+                  <button
+                    type="button"
+                    onClick={onOpenVocalPresets}
+                    className="rounded-lg border border-[#3B82F6]/45 bg-[#3B82F6]/15 px-3 py-1.5 text-[11px] font-semibold text-[#60A5FA] hover:bg-[#3B82F6]/25 transition-colors whitespace-nowrap"
+                  >
+                    Browse Presets
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                {/* 1. Voice Clarity */}
+                {(() => {
+                  const clarityPct = Math.round(
+                    Math.max(0, Math.min(100, ((vocalTrack.eq.highGain + 2) / 8) * 100))
+                  );
+                  return (
+                    <label className="block rounded-xl border border-[#303542] bg-[#0B0D12] p-3 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-[#F1F3F9]">Voice Clarity</span>
+                        <span className="font-mono text-[11px] text-[#60A5FA] tabular-nums">
+                          {clarityPct}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={clarityPct}
+                        onChange={(e) => {
+                          const p = Number(e.target.value) / 100;
+                          patchCustom({
+                            eq: {
+                              ...vocalTrack.eq,
+                              highGain: Number((-2 + p * 8).toFixed(1)),
+                              midGain: Number((-0.5 + p * 2.5).toFixed(1)),
+                            },
+                            vocal: {
+                              ...vocal,
+                              deEssGain: Number((-1 - p * 4).toFixed(1)),
+                            },
+                            fxBypass: { ...bypass, eq: false },
+                          });
+                        }}
+                        className="studio-slider w-full"
+                      />
+                      <div className="text-[10px] text-[#646D82]">
+                        Adds crisp air and vocal presence
+                      </div>
+                    </label>
+                  );
+                })()}
+
+                {/* 2. Smooth Punch */}
+                {(() => {
+                  const punchPct = vocalTrack.comp.enabled
+                    ? Math.round(Math.max(0, Math.min(100, ((vocalTrack.comp.ratio - 1.5) / 5.5) * 100)))
+                    : 0;
+                  return (
+                    <label className="block rounded-xl border border-[#303542] bg-[#0B0D12] p-3 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-[#F1F3F9]">Smooth Punch</span>
+                        <span className="font-mono text-[11px] text-[#22C55E] tabular-nums">
+                          {punchPct}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={punchPct}
+                        onChange={(e) => {
+                          const p = Number(e.target.value) / 100;
+                          patchCustom({
+                            comp: {
+                              ...vocalTrack.comp,
+                              enabled: p > 0.02,
+                              ratio: Number((1.5 + p * 5.5).toFixed(1)),
+                              threshold: Math.round(-8 - p * 18),
+                            },
+                            fxBypass: { ...bypass, comp: p <= 0.02 },
+                          });
+                        }}
+                        className="studio-slider w-full"
+                      />
+                      <div className="text-[10px] text-[#646D82]">
+                        Evens out loud &amp; quiet singing
+                      </div>
+                    </label>
+                  );
+                })()}
+
+                {/* 3. Studio Reverb */}
+                {(() => {
+                  const reverbPct = Math.round(
+                    Math.max(0, Math.min(100, (vocalTrack.reverbSend / 0.75) * 100))
+                  );
+                  return (
+                    <label className="block rounded-xl border border-[#303542] bg-[#0B0D12] p-3 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-[#F1F3F9]">Studio Reverb</span>
+                        <span className="font-mono text-[11px] text-[#A855F7] tabular-nums">
+                          {reverbPct}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={reverbPct}
+                        onChange={(e) => {
+                          const p = Number(e.target.value) / 100;
+                          patchCustom({
+                            reverbSend: Number((p * 0.75).toFixed(2)),
+                            fxBypass: { ...bypass, space: false },
+                          });
+                        }}
+                        className="studio-slider w-full"
+                      />
+                      <div className="text-[10px] text-[#646D82]">
+                        Smooth room depth &amp; vocal bloom
+                      </div>
+                    </label>
+                  );
+                })()}
+
+                {/* 4. Echo & Warmth */}
+                {(() => {
+                  const echoPct = Math.round(
+                    Math.max(0, Math.min(100, (vocalTrack.delaySend / 0.55) * 100))
+                  );
+                  return (
+                    <label className="block rounded-xl border border-[#303542] bg-[#0B0D12] p-3 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-[#F1F3F9]">Echo &amp; Glow</span>
+                        <span className="font-mono text-[11px] text-[#F59E0B] tabular-nums">
+                          {echoPct}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={echoPct}
+                        onChange={(e) => {
+                          const p = Number(e.target.value) / 100;
+                          patchCustom({
+                            delaySend: Number((p * 0.55).toFixed(2)),
+                            fx: { ...fx, saturation: Number((0.08 + p * 0.25).toFixed(2)) },
+                            fxBypass: { ...bypass, space: false, color: false },
+                          });
+                        }}
+                        className="studio-slider w-full"
+                      />
+                      <div className="text-[10px] text-[#646D82]">
+                        Timed vocal echo + warm analog tone
+                      </div>
+                    </label>
+                  );
+                })()}
+              </div>
+            </div>
+
+            {/* Simple Auto-Tune Card */}
+            <div className="rounded-2xl border border-[#303542] bg-[#151821]/95 p-4 flex flex-col justify-between gap-3.5">
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2 border-b border-[#303542] pb-2.5">
+                  <div>
+                    <div className="text-sm font-semibold text-[#F1F3F9]">Simple Auto-Tune</div>
+                    <div className="text-[11px] text-[#60A5FA]">
+                      Key: {activeAutoPitch.vocalKey} {activeAutoPitch.scaleMode.replace('_', ' ')}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      patchCustom({
+                        vocal: {
+                          ...vocal,
+                          pitchCorrectEnabled: !vocal.pitchCorrectEnabled,
+                          autoPitch: activeAutoPitch,
+                        },
+                      })
+                    }
+                    className={`flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors ${
+                      vocal.pitchCorrectEnabled
+                        ? 'bg-[#22C55E] text-[#0B0D12]'
+                        : 'border border-[#303542] bg-[#0B0D12] text-[#9299AB] hover:text-[#F1F3F9]'
+                    }`}
+                  >
+                    <Power className="h-3.5 w-3.5" />
+                    <span>{vocal.pitchCorrectEnabled ? 'ON' : 'OFF'}</span>
+                  </button>
+                </div>
+
+                <label className="block rounded-xl border border-[#303542] bg-[#0B0D12] p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[#F1F3F9]">Tune Style</span>
+                    <span className="font-mono text-[11px] text-[#60A5FA]">
+                      {activeAutoPitch.retuneSpeed < 0.22
+                        ? 'Crisp Pop / Trap'
+                        : activeAutoPitch.retuneSpeed < 0.55
+                          ? 'Balanced'
+                          : 'Natural'}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={Math.round((1 - activeAutoPitch.retuneSpeed) * 100)}
+                    onChange={(e) => {
+                      const intensity = Number(e.target.value) / 100;
+                      const retuneSpeed = Number((1 - intensity).toFixed(2));
+                      patchAutoPitch({
+                        retuneSpeed,
+                        strength: Number((0.45 + intensity * 0.5).toFixed(2)),
+                      });
+                    }}
+                    className="studio-slider w-full"
+                  />
+                  <div className="flex justify-between text-[10px] text-[#646D82]">
+                    <span>Natural</span>
+                    <span>Balanced</span>
+                    <span>Hard Tune</span>
+                  </div>
+                </label>
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !liveAutoPitch;
+                      setLiveAutoPitch(next);
+                      audioEngine.setLiveAutoPitchEnabled(next);
+                    }}
+                    className={`flex-1 min-w-[130px] h-9 rounded-lg border px-3 text-xs font-semibold transition-colors ${
+                      liveAutoPitch
+                        ? 'border-[#3B82F6]/60 bg-[#3B82F6]/15 text-[#F1F3F9]'
+                        : 'border-[#303542] bg-[#0B0D12] text-[#9299AB] hover:text-[#F1F3F9]'
+                    }`}
+                  >
+                    {liveAutoPitch ? 'Live Mic Tune: ON' : 'Live Mic Tune: OFF'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleAutoDetectKey}
+                    className="h-9 rounded-lg border border-[#303542] bg-[#0B0D12] px-3 text-xs font-semibold text-[#F1F3F9] hover:border-[#3B82F6]"
+                  >
+                    Auto-Detect Key
+                  </button>
+                </div>
+                {detectStatus && (
+                  <div className="text-[11px] text-[#60A5FA]">{detectStatus}</div>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-2 border-t border-[#303542] pt-2.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setRackView('channel')}
+                  className="font-semibold text-[#9299AB] hover:text-[#F1F3F9]"
+                >
+                  Open Pro Rack →
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRackView('autopitch')}
+                  className="font-semibold text-[#60A5FA] hover:underline"
+                >
+                  24 AutoPitch Modes →
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : rackView === 'fx_chain' ? (
         <div className="flex-1 min-h-0 overflow-hidden bg-[#0B0D12]">
           <FxChainEditor
             track={vocalTrack}
@@ -953,7 +1243,7 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
               </div>
 
               {/* 5 Knobs */}
-              <div className="grid grid-cols-3 sm:grid-cols-5 gap-2 pt-1 justify-items-center">
+              <div className="grid grid-cols-2 min-[380px]:grid-cols-3 sm:grid-cols-5 gap-2 pt-1 justify-items-center">
                 <RotaryKnob
                   label="Strength"
                   size="sm"
@@ -1051,7 +1341,7 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
         >
         {/* Module 0: Noise Gate */}
         <div
-          className={`flex w-44 shrink-0 flex-col justify-between rounded-xl border border-[#303542] studio-rack-panel p-3 transition-opacity ${
+          className={`flex w-[min(78vw,11rem)] sm:w-44 shrink-0 flex-col justify-between rounded-xl border border-[#303542] studio-rack-panel p-3 transition-opacity ${
             gateBypassed ? 'opacity-55' : ''
           }`}
         >
@@ -1110,7 +1400,7 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
 
         {/* Module 1: Pitch Correction / AutoPitch */}
         <div
-          className={`flex w-56 shrink-0 flex-col justify-between rounded-xl border border-[#303542] studio-rack-panel p-3 transition-opacity ${
+          className={`flex w-[min(82vw,14rem)] sm:w-56 shrink-0 flex-col justify-between rounded-xl border border-[#303542] studio-rack-panel p-3 transition-opacity ${
             !vocal.pitchCorrectEnabled ? 'opacity-60' : ''
           }`}
         >
@@ -1198,7 +1488,7 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
 
         {/* Module 2: Visual Parametric EQ */}
         <div
-          className={`flex w-72 shrink-0 flex-col justify-between rounded-xl border border-[#303542] studio-rack-panel p-3 transition-opacity ${
+          className={`flex w-[min(88vw,18rem)] sm:w-72 shrink-0 flex-col justify-between rounded-xl border border-[#303542] studio-rack-panel p-3 transition-opacity ${
             eqBypassed ? 'opacity-50' : ''
           }`}
         >
@@ -1253,7 +1543,7 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
 
         {/* Module 3: Dynamics & De-Esser */}
         <div
-          className={`flex w-60 shrink-0 flex-col justify-between rounded-xl border border-[#303542] studio-rack-panel p-3 transition-opacity ${
+          className={`flex w-[min(84vw,15rem)] sm:w-60 shrink-0 flex-col justify-between rounded-xl border border-[#303542] studio-rack-panel p-3 transition-opacity ${
             compBypassed ? 'opacity-50' : ''
           }`}
         >
@@ -1354,7 +1644,7 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
 
         {/* Module 4: Saturation & Tone */}
         <div
-          className={`flex w-52 shrink-0 flex-col justify-between rounded-xl border border-[#303542] studio-rack-panel p-3 transition-opacity ${
+          className={`flex w-[min(80vw,13rem)] sm:w-52 shrink-0 flex-col justify-between rounded-xl border border-[#303542] studio-rack-panel p-3 transition-opacity ${
             colorBypassed ? 'opacity-50' : ''
           }`}
         >
@@ -1422,7 +1712,7 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
 
         {/* Module 5: Reverb, Delay & Width */}
         <div
-          className={`flex w-56 shrink-0 flex-col justify-between rounded-xl border border-[#303542] studio-rack-panel p-3 transition-opacity ${
+          className={`flex w-[min(82vw,14rem)] sm:w-56 shrink-0 flex-col justify-between rounded-xl border border-[#303542] studio-rack-panel p-3 transition-opacity ${
             spaceBypassed ? 'opacity-50' : ''
           }`}
         >

@@ -53,6 +53,7 @@ import { WaveformLines } from './WaveformLines';
 
 interface TimelineViewProps {
   project: Project;
+  studioMode?: 'simple' | 'pro';
   selectedTrackId: string | null;
   selectedClipId: string | null;
   currentBeat: number;
@@ -75,6 +76,7 @@ interface TimelineViewProps {
   onUpdateAudioClip: (trackId: string, clipId: string, patch: Partial<AudioClipData>) => void;
   onUpdateTrackAutomation: (trackId: string, lane: 'volume' | 'pan', points: AutomationPoint[]) => void;
   onOpenTrackFx?: (track: Track) => void;
+  onOpenSounds?: () => void;
   onMoveClip: (trackId: string, clipId: string, newStartBeat: number, targetTrackId?: string) => void;
   onResizeClip: (trackId: string, clipId: string, newDurationBeats: number) => void;
   onTrimClipLeft?: (trackId: string, clipId: string, newStartBeat: number) => void;
@@ -112,6 +114,7 @@ function areTracksCompatibleForClip(srcType: TrackType, destType: TrackType, cli
 
 export const TimelineView: React.FC<TimelineViewProps> = ({
   project,
+  studioMode = 'simple',
   selectedTrackId,
   selectedClipId,
   currentBeat,
@@ -134,6 +137,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
   onUpdateAudioClip,
   onUpdateTrackAutomation,
   onOpenTrackFx,
+  onOpenSounds,
   onMoveClip,
   onResizeClip,
   onTrimClipLeft,
@@ -892,7 +896,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
               }`}
             >
               <Plus className="h-3.5 w-3.5 text-[#EF4444]" />
-              <span>Track</span>
+              <span>Add Track</span>
               <ChevronDown
                 className={`h-3 w-3 text-[#9299AB] transition-transform duration-150 ${
                   openToolbarMenu === 'add' ? 'rotate-180' : ''
@@ -1148,44 +1152,59 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
 
                 <div className="h-px bg-[#303542]" />
 
-                {/* Automation Lane */}
-                <div>
-                  <div className="px-1 pb-1 text-[11px] font-medium text-[#646D82]">
-                    Automation Lane
-                  </div>
-                  <div className="grid grid-cols-3 gap-1 rounded-xl border border-[#303542] bg-[#0B0D12] p-0.5">
-                    {(['off', 'volume', 'pan'] as const).map((mode) => (
-                      <button
-                        key={mode}
-                        type="button"
-                        onClick={() => setAutomationLane(mode)}
-                        className={`rounded-lg py-1 text-[11px] font-medium transition-colors ${
-                          automationLane === mode
-                            ? mode === 'pan'
-                              ? 'bg-[#EF4444]/20 text-[#F87171]'
-                              : 'bg-[#3B82F6]/20 text-[#60A5FA]'
-                            : 'text-[#646D82] hover:text-[#F1F3F9]'
-                        }`}
-                      >
-                        {mode === 'off' ? 'Off' : mode === 'volume' ? 'Volume' : 'Pan'}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                {studioMode === 'pro' && (
+                  <>
+                    {/* Automation Lane */}
+                    <div>
+                      <div className="px-1 pb-1 text-[11px] font-medium text-[#646D82]">
+                        Automation Lane
+                      </div>
+                      <div className="grid grid-cols-3 gap-1 rounded-xl border border-[#303542] bg-[#0B0D12] p-0.5">
+                        {(['off', 'volume', 'pan'] as const).map((mode) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => setAutomationLane(mode)}
+                            className={`rounded-lg py-1 text-[11px] font-medium transition-colors ${
+                              automationLane === mode
+                                ? mode === 'pan'
+                                  ? 'bg-[#EF4444]/20 text-[#F87171]'
+                                  : 'bg-[#3B82F6]/20 text-[#60A5FA]'
+                                : 'text-[#646D82] hover:text-[#F1F3F9]'
+                            }`}
+                          >
+                            {mode === 'off' ? 'Off' : mode === 'volume' ? 'Volume' : 'Pan'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
 
                 {/* Snap to Grid */}
                 <div>
                   <div className="px-1 pb-1 text-[11px] font-medium text-[#646D82]">
                     Snap to Grid
                   </div>
-                  <div className="grid grid-cols-5 gap-0.5 rounded-xl border border-[#303542] bg-[#0B0D12] p-0.5">
-                    {[
-                      { label: 'Off', val: 0 },
-                      { label: '1/16', val: 0.25 },
-                      { label: '1/8', val: 0.5 },
-                      { label: '1/4', val: 1 },
-                      { label: 'Bar', val: beatsPerBar },
-                    ].map((opt) => (
+                  <div
+                    className={`grid gap-0.5 rounded-xl border border-[#303542] bg-[#0B0D12] p-0.5 ${
+                      studioMode === 'pro' ? 'grid-cols-5' : 'grid-cols-3'
+                    }`}
+                  >
+                    {(studioMode === 'pro'
+                      ? [
+                          { label: 'Off', val: 0 },
+                          { label: '1/16', val: 0.25 },
+                          { label: '1/8', val: 0.5 },
+                          { label: '1/4', val: 1 },
+                          { label: 'Bar', val: beatsPerBar },
+                        ]
+                      : [
+                          { label: 'Off', val: 0 },
+                          { label: 'Beat', val: 1 },
+                          { label: 'Bar', val: beatsPerBar },
+                        ]
+                    ).map((opt) => (
                       <button
                         key={opt.label}
                         type="button"
@@ -1202,32 +1221,34 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                   </div>
                 </div>
 
-                {/* Track Height */}
-                <div>
-                  <div className="px-1 pb-1 text-[11px] font-medium text-[#646D82]">
-                    Track Height
+                {studioMode === 'pro' && (
+                  /* Track Height */
+                  <div>
+                    <div className="px-1 pb-1 text-[11px] font-medium text-[#646D82]">
+                      Track Height
+                    </div>
+                    <div className="grid grid-cols-3 gap-1 rounded-xl border border-[#303542] bg-[#0B0D12] p-0.5">
+                      {[
+                        { label: 'Compact', h: 74 },
+                        { label: 'Standard', h: 92 },
+                        { label: 'Tall', h: 120 },
+                      ].map((opt) => (
+                        <button
+                          key={opt.label}
+                          type="button"
+                          onClick={() => setTrackRowHeight(opt.h)}
+                          className={`rounded-lg py-1 text-[11px] font-medium transition-colors ${
+                            trackRowHeight === opt.h
+                              ? 'bg-[#3B82F6]/20 text-[#60A5FA]'
+                              : 'text-[#646D82] hover:text-[#F1F3F9]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                  <div className="grid grid-cols-3 gap-1 rounded-xl border border-[#303542] bg-[#0B0D12] p-0.5">
-                    {[
-                      { label: 'Compact', h: 74 },
-                      { label: 'Standard', h: 92 },
-                      { label: 'Tall', h: 120 },
-                    ].map((opt) => (
-                      <button
-                        key={opt.label}
-                        type="button"
-                        onClick={() => setTrackRowHeight(opt.h)}
-                        className={`rounded-lg py-1 text-[11px] font-medium transition-colors ${
-                          trackRowHeight === opt.h
-                            ? 'bg-[#3B82F6]/20 text-[#60A5FA]'
-                            : 'text-[#646D82] hover:text-[#F1F3F9]'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                )}
 
                 <div className="h-px bg-[#303542]" />
 
@@ -1244,18 +1265,20 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                     <Maximize2 className="h-3.5 w-3.5 text-[#9299AB]" />
                     <span>Fit Entire Song</span>
                   </button>
-                  <button
-                    type="button"
-                    disabled={!selectedClipId}
-                    onClick={() => {
-                      handleZoomToClip();
-                      setOpenToolbarMenu(null);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-xs text-[#F1F3F9] hover:bg-[#20242F] disabled:opacity-35 transition-colors"
-                  >
-                    <Scan className="h-3.5 w-3.5 text-[#9299AB]" />
-                    <span>Zoom to Selected Clip</span>
-                  </button>
+                  {studioMode === 'pro' && (
+                    <button
+                      type="button"
+                      disabled={!selectedClipId}
+                      onClick={() => {
+                        handleZoomToClip();
+                        setOpenToolbarMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-xs text-[#F1F3F9] hover:bg-[#20242F] disabled:opacity-35 transition-colors"
+                    >
+                      <Scan className="h-3.5 w-3.5 text-[#9299AB]" />
+                      <span>Zoom to Selected Clip</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -1558,6 +1581,65 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
 
           {/* Track Rows: Fixed Left Header + Horizontally Scrolling Clip Lane */}
           <div className="relative flex-1 pb-4">
+            {project.tracks.length === 0 && (
+              <div className="sticky left-0 flex w-[min(calc(100vw-1rem),32rem)] flex-col items-start px-3 py-8 sm:px-6 sm:py-12">
+                <div className="w-full rounded-2xl border border-[#303542] bg-[#151821]/95 p-5 sm:p-6 text-center shadow-2xl">
+                  <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#EF4444]/15 text-[#EF4444]">
+                    <Mic className="h-5 w-5" />
+                  </div>
+                  <h3 className="font-display text-base font-bold text-[#F1F3F9]">
+                    Start Creating
+                  </h3>
+                  <p className="mt-1 text-xs text-[#9299AB]">
+                    Choose what you want to do first — record vocals, drop a beat, or import audio.
+                  </p>
+                  <div className="mt-4 grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => onAddTrack('vocal')}
+                      className="flex min-h-[46px] items-center justify-center gap-2 rounded-xl border border-[#303542] bg-[#0B0D12] px-3 py-2.5 text-xs font-semibold text-[#F1F3F9] hover:border-[#EF4444] transition-colors"
+                    >
+                      <Mic className="h-4 w-4 text-[#EF4444]" />
+                      <span>Record Voice</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="flex min-h-[46px] items-center justify-center gap-2 rounded-xl border border-[#303542] bg-[#0B0D12] px-3 py-2.5 text-xs font-semibold text-[#F1F3F9] hover:border-[#3B82F6] transition-colors"
+                    >
+                      <Upload className="h-4 w-4 text-[#3B82F6]" />
+                      <span>Import Beat</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onAddTrack('drum')}
+                      className="flex min-h-[46px] items-center justify-center gap-2 rounded-xl border border-[#303542] bg-[#0B0D12] px-3 py-2.5 text-xs font-semibold text-[#F1F3F9] hover:border-[#EF4444] transition-colors"
+                    >
+                      <Drum className="h-4 w-4 text-[#F87171]" />
+                      <span>Make Drums</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onAddTrack('synth')}
+                      className="flex min-h-[46px] items-center justify-center gap-2 rounded-xl border border-[#303542] bg-[#0B0D12] px-3 py-2.5 text-xs font-semibold text-[#F1F3F9] hover:border-[#3B82F6] transition-colors"
+                    >
+                      <Keyboard className="h-4 w-4 text-[#60A5FA]" />
+                      <span>Play Keys</span>
+                    </button>
+                  </div>
+                  {onOpenSounds && (
+                    <button
+                      type="button"
+                      onClick={onOpenSounds}
+                      className="mt-2.5 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl studio-brand-gradient px-3 py-2 text-xs font-semibold text-white hover:brightness-110 transition-all"
+                    >
+                      <Disc3 className="h-4 w-4" />
+                      <span>Browse Free Beats &amp; Loops</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
             {project.tracks.map((track) => {
               const isSelected = track.id === selectedTrackId;
               const isCollapsed = Boolean(collapsedTracks[track.id]);
@@ -1645,6 +1727,192 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                             />
                           </div>
                         )}
+                      </>
+                    ) : studioMode === 'simple' ? (
+                      <>
+                    {/* Beginner-Friendly Clean Header: 1) Name + Menu, 2) One Clear FX Button, 3) M/S/R + Volume */}
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[#0B0D12]"
+                          style={{ backgroundColor: track.color }}
+                        >
+                          {TRACK_TYPE_ICONS[track.type]}
+                        </span>
+                        <input
+                          type="text"
+                          value={track.name}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) => onUpdateTrack(track.id, { name: e.target.value })}
+                          className="w-full min-w-0 bg-transparent text-xs font-semibold text-[#F1F3F9] focus:outline-none truncate"
+                          aria-label={`Track name ${track.name}`}
+                        />
+                      </div>
+
+                      <div className="relative flex items-center shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setTrackMenuId(trackMenuId === track.id ? null : track.id);
+                          }}
+                          className="rounded-md p-1 text-[#646D82] hover:bg-[#0B0D12] hover:text-[#F1F3F9]"
+                          aria-label={`More actions for ${track.name}`}
+                        >
+                          <MoreHorizontal className="h-3.5 w-3.5" />
+                        </button>
+
+                        {trackMenuId === track.id && (
+                          <div
+                            className="absolute right-0 top-7 z-50 w-44 rounded-xl border border-[#303542] bg-[#20242F] p-1.5 shadow-2xl text-xs space-y-1"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="px-1.5 py-1 text-[10px] text-[#9299AB]">Track Color</div>
+                            <div className="flex flex-wrap gap-1 px-1.5 pb-1">
+                              {TRACK_COLORS.map((col) => (
+                                <button
+                                  key={col}
+                                  type="button"
+                                  onClick={() => {
+                                    onUpdateTrack(track.id, { color: col });
+                                    setTrackMenuId(null);
+                                  }}
+                                  className="h-4 w-4 rounded-full border border-black/30"
+                                  style={{ backgroundColor: col }}
+                                  aria-label={`Color ${col}`}
+                                />
+                              ))}
+                            </div>
+                            {onOpenTrackFx && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTrackMenuId(null);
+                                  onOpenTrackFx(track);
+                                }}
+                                className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[#F1F3F9] hover:bg-[#303542]/60"
+                              >
+                                <span>Choose Effects &amp; Presets</span>
+                              </button>
+                            )}
+                            {project.tracks.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTrackMenuId(null);
+                                  onDeleteTrack(track.id);
+                                }}
+                                className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[#FF4057] hover:bg-[#FF4057]/15"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                <span>Delete Track</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Single clean Effects & Preset trigger */}
+                    {(track.type === 'vocal' || track.type === 'audio') && onOpenTrackFx && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectTrack(track.id);
+                          onOpenTrackFx(track);
+                        }}
+                        className="flex h-6 w-full items-center justify-between gap-1 rounded-md border border-[#303542] bg-[#0B0D12] px-2 text-[10px] font-medium text-[#60A5FA] hover:border-[#3B82F6] hover:text-[#F1F3F9] transition-colors"
+                      >
+                        <span className="truncate">
+                          {track.fxPresetName
+                            ? track.fxPresetName.replace(/\s*\*$/, '')
+                            : 'Add Effects / Reverb'}
+                        </span>
+                        <span className="shrink-0 font-semibold text-[#9299AB]">FX</span>
+                      </button>
+                    )}
+
+                    {/* Bottom Controls: Tactile M / S / R + Clean Volume */}
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onUpdateTrack(track.id, { muted: !track.muted });
+                          }}
+                          className={`h-5.5 w-5.5 rounded text-[9px] font-bold transition-colors shrink-0 ${
+                            track.muted
+                              ? 'bg-[#F59E0B] text-[#0B0D12]'
+                              : 'bg-[#0B0D12] text-[#9299AB] border border-[#303542] hover:text-[#F1F3F9]'
+                          }`}
+                          title="Mute track"
+                        >
+                          M
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onUpdateTrack(track.id, { solo: !track.solo });
+                          }}
+                          className={`h-5.5 w-5.5 rounded text-[9px] font-bold transition-colors shrink-0 ${
+                            track.solo
+                              ? 'bg-[#22C55E] text-[#0B0D12]'
+                              : 'bg-[#0B0D12] text-[#9299AB] border border-[#303542] hover:text-[#F1F3F9]'
+                          }`}
+                          title="Solo track"
+                        >
+                          S
+                        </button>
+                        {(track.type === 'vocal' || track.type === 'audio') && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onUpdateTrack(track.id, { armed: !track.armed });
+                            }}
+                            className={`h-5.5 w-5.5 rounded text-[9px] font-bold transition-colors shrink-0 ${
+                              track.armed
+                                ? 'bg-[#FF4057] text-white'
+                                : 'bg-[#0B0D12] text-[#9299AB] border border-[#303542] hover:text-[#FF4057]'
+                            }`}
+                            title="Ready to record on this track"
+                          >
+                            R
+                          </button>
+                        )}
+                        <input
+                          type="range"
+                          min={-36}
+                          max={6}
+                          step={0.5}
+                          value={track.volumeDb}
+                          onClick={(e) => e.stopPropagation()}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            onUpdateTrack(track.id, { volumeDb: 0 });
+                          }}
+                          onChange={(e) =>
+                            onUpdateTrack(track.id, { volumeDb: Number(e.target.value) })
+                          }
+                          className="studio-slider flex-1 min-w-[36px]"
+                          aria-label={`${track.name} volume`}
+                          title={`Volume: ${track.volumeDb.toFixed(1)} dB`}
+                        />
+                      </div>
+
+                      <div className="h-1 w-full overflow-hidden rounded-full bg-[#0B0D12]">
+                        <div
+                          className="h-full transition-all duration-75"
+                          style={{
+                            width: `${Math.min(100, peak * 100)}%`,
+                            backgroundColor: peak > 0.95 ? '#FF4057' : peak > 0.72 ? '#F59E0B' : '#22C55E',
+                          }}
+                        />
+                      </div>
+                    </div>
                       </>
                     ) : (
                       <>

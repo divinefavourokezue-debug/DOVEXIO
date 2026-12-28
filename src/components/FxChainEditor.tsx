@@ -120,23 +120,23 @@ export const FxChainEditor: React.FC<FxChainEditorProps> = ({
   return (
     <div className="flex flex-col gap-2.5">
       {/* Top Toolbar: A/B Compare, Overall FX Mix, Save, Add */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#303542] bg-[#0B0D12] px-3 py-2">
-        <div className="flex items-center gap-2">
+      <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5 sm:gap-2 rounded-xl border border-[#303542] bg-[#0B0D12] p-3 sm:px-3 sm:py-2">
+        <div className="flex flex-wrap items-center gap-2.5 sm:gap-2">
           <button
             type="button"
             onClick={() => onUpdateTrack(track.id, { fxAllBypassed: !allBypassed })}
-            className={`flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+            className={`flex h-9 sm:h-7 items-center gap-1.5 rounded-xl sm:rounded-lg border px-3 sm:px-2.5 text-xs sm:text-[11px] font-semibold transition-colors whitespace-nowrap ${
               allBypassed
                 ? 'border-[#303542] bg-[#151821] text-[#9299AB]'
                 : 'border-[#22C55E]/60 bg-[#22C55E]/15 text-[#22C55E]'
             }`}
             title="Compare original dry audio (A) vs processed FX chain (B)"
           >
-            <Power className="h-3 w-3" />
+            <Power className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
             <span>{allBypassed ? 'Original (A)' : 'Processed (B)'}</span>
           </button>
 
-          <label className="flex items-center gap-2 text-[10px] text-[#9299AB]">
+          <label className="flex flex-1 sm:flex-initial min-w-[140px] items-center gap-2 text-xs sm:text-[10px] text-[#9299AB]">
             <span className="whitespace-nowrap">FX Blend</span>
             <input
               type="range"
@@ -145,31 +145,31 @@ export const FxChainEditor: React.FC<FxChainEditorProps> = ({
               step={0.02}
               value={fxMix}
               onChange={(e) => onUpdateTrack(track.id, { fxMix: Number(e.target.value) })}
-              className="studio-slider w-20 sm:w-24"
+              className="studio-slider flex-1 sm:w-24"
             />
-            <span className="w-8 font-mono text-[#F1F3F9] tabular-nums" style={{ fontStyle: 'normal' }}>
+            <span className="w-9 sm:w-8 font-mono text-[#F1F3F9] tabular-nums text-right" style={{ fontStyle: 'normal' }}>
               {Math.round(fxMix * 100)}%
             </span>
           </label>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-2 sm:gap-1.5">
           {onSavePreset && (
             <button
               type="button"
               onClick={onSavePreset}
-              className="flex h-7 items-center gap-1 rounded-lg border border-[#303542] bg-[#151821] px-2 text-[11px] text-[#F1F3F9] hover:border-[#3B82F6]"
+              className="flex h-9 sm:h-7 flex-1 sm:flex-initial items-center justify-center gap-1.5 sm:gap-1 rounded-xl sm:rounded-lg border border-[#303542] bg-[#151821] px-3 sm:px-2 text-xs sm:text-[11px] text-[#F1F3F9] hover:border-[#3B82F6]"
             >
-              <Save className="h-3 w-3 text-[#60A5FA]" />
+              <Save className="h-3.5 w-3.5 sm:h-3 sm:w-3 text-[#60A5FA]" />
               <span>Save</span>
             </button>
           )}
           <button
             type="button"
             onClick={() => setShowAddPicker((v) => !v)}
-            className="flex h-7 items-center gap-1 rounded-lg studio-brand-gradient px-2.5 text-[11px] font-semibold text-white hover:brightness-110"
+            className="flex h-9 sm:h-7 flex-1 sm:flex-initial items-center justify-center gap-1.5 sm:gap-1 rounded-xl sm:rounded-lg studio-brand-gradient px-3 sm:px-2.5 text-xs sm:text-[11px] font-semibold text-white hover:brightness-110"
           >
-            {showAddPicker ? <X className="h-3 w-3" /> : <Plus className="h-3 w-3" />}
+            {showAddPicker ? <X className="h-3.5 w-3.5 sm:h-3 sm:w-3" /> : <Plus className="h-3.5 w-3.5 sm:h-3 sm:w-3" />}
             <span>{showAddPicker ? 'Close' : 'Add Effect'}</span>
           </button>
         </div>
@@ -185,7 +185,7 @@ export const FxChainEditor: React.FC<FxChainEditorProps> = ({
               value={addQuery}
               onChange={(e) => setAddQuery(e.target.value)}
               placeholder="Search 42 effects (Compressor, Shimmer, BA-2A, Tape...)"
-              className="h-8 w-full rounded-lg border border-[#303542] bg-[#0B0D12] pl-8 pr-3 text-xs text-[#F1F3F9] placeholder:text-[#646D82] focus:border-[#3B82F6] focus:outline-none"
+              className="h-10 sm:h-8 w-full rounded-xl sm:rounded-lg border border-[#303542] bg-[#0B0D12] pl-8 pr-3 text-base sm:text-xs text-[#F1F3F9] placeholder:text-[#646D82] focus:border-[#3B82F6] focus:outline-none"
             />
           </div>
           <div className="flex items-center gap-1 overflow-x-auto pb-0.5 studio-scroll">
@@ -292,10 +292,10 @@ export const FxChainEditor: React.FC<FxChainEditorProps> = ({
                 }`}
               >
                 {/* Slot Header */}
-                <div className="flex items-center justify-between gap-2 px-2.5 py-2">
-                  <div className="flex min-w-0 items-center gap-1.5">
+                <div className="flex items-center justify-between gap-2 px-2.5 py-2.5 sm:py-2">
+                  <div className="flex min-w-0 items-center gap-2 sm:gap-1.5">
                     <span
-                      className="cursor-grab text-[#646D82] hover:text-[#F1F3F9] active:cursor-grabbing"
+                      className="hidden sm:inline cursor-grab text-[#646D82] hover:text-[#F1F3F9] active:cursor-grabbing"
                       title="Drag to reorder effect in signal chain"
                     >
                       <GripVertical className="h-3.5 w-3.5" />
@@ -303,14 +303,14 @@ export const FxChainEditor: React.FC<FxChainEditorProps> = ({
                     <button
                       type="button"
                       onClick={() => toggleSlot(slot.id)}
-                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                      className={`flex h-8 w-8 sm:h-5 sm:w-5 shrink-0 items-center justify-center rounded-lg sm:rounded-md border transition-colors ${
                         slot.enabled
                           ? 'border-[#22C55E]/70 bg-[#22C55E]/20 text-[#22C55E]'
                           : 'border-[#303542] bg-[#0B0D12] text-[#646D82]'
                       }`}
                       title={slot.enabled ? 'Bypass effect' : 'Enable effect'}
                     >
-                      <Power className="h-3 w-3" />
+                      <Power className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
                     </button>
                     <button
                       type="button"
@@ -318,7 +318,7 @@ export const FxChainEditor: React.FC<FxChainEditorProps> = ({
                       className="flex min-w-0 items-center gap-1.5 text-left"
                     >
                       <span
-                        className="font-mono text-[9px] font-semibold px-1.5 py-0.5 rounded bg-[#0B0D12]"
+                        className="font-mono text-[10px] sm:text-[9px] font-semibold px-1.5 py-0.5 rounded bg-[#0B0D12]"
                         style={{ color: cat?.accent ?? '#60A5FA', fontStyle: 'normal' }}
                       >
                         {idx + 1}
@@ -339,46 +339,46 @@ export const FxChainEditor: React.FC<FxChainEditorProps> = ({
                       type="button"
                       disabled={idx === 0}
                       onClick={() => moveSlot(idx, idx - 1)}
-                      className="rounded p-1 text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9] disabled:opacity-25"
+                      className="flex h-8 w-8 sm:h-auto sm:w-auto items-center justify-center rounded-lg sm:rounded p-1 text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9] disabled:opacity-25"
                       title="Move earlier in chain"
                     >
-                      <ArrowUp className="h-3 w-3" />
+                      <ArrowUp className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
                     </button>
                     <button
                       type="button"
                       disabled={idx === chain.length - 1}
                       onClick={() => moveSlot(idx, idx + 1)}
-                      className="rounded p-1 text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9] disabled:opacity-25"
+                      className="flex h-8 w-8 sm:h-auto sm:w-auto items-center justify-center rounded-lg sm:rounded p-1 text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9] disabled:opacity-25"
                       title="Move later in chain"
                     >
-                      <ArrowDown className="h-3 w-3" />
+                      <ArrowDown className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
                     </button>
                     <button
                       type="button"
                       onClick={() => resetSlot(slot.id)}
-                      className="rounded p-1 text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9]"
+                      className="flex h-8 w-8 sm:h-auto sm:w-auto items-center justify-center rounded-lg sm:rounded p-1 text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9]"
                       title="Reset parameters to default"
                     >
-                      <RotateCcw className="h-3 w-3" />
+                      <RotateCcw className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
                     </button>
                     <button
                       type="button"
                       onClick={() => removeSlot(slot.id)}
-                      className="rounded p-1 text-[#9299AB] hover:bg-[#EF4444]/15 hover:text-[#EF4444]"
+                      className="flex h-8 w-8 sm:h-auto sm:w-auto items-center justify-center rounded-lg sm:rounded p-1 text-[#9299AB] hover:bg-[#EF4444]/15 hover:text-[#EF4444]"
                       title="Remove effect"
                     >
-                      <Trash2 className="h-3 w-3" />
+                      <Trash2 className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
                     </button>
                     <button
                       type="button"
                       onClick={() => setExpandedId(isOpen ? null : slot.id)}
-                      className="rounded p-1 text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9]"
+                      className="flex h-8 w-8 sm:h-auto sm:w-auto items-center justify-center rounded-lg sm:rounded p-1 text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9]"
                       aria-label={isOpen ? 'Collapse effect' : 'Expand effect'}
                     >
                       {isOpen ? (
-                        <ChevronUp className="h-3.5 w-3.5" />
+                        <ChevronUp className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                       ) : (
-                        <ChevronDown className="h-3.5 w-3.5" />
+                        <ChevronDown className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                       )}
                     </button>
                   </div>

@@ -37,6 +37,8 @@ import {
 
 interface TransportBarProps {
   project: Project;
+  studioMode?: 'simple' | 'pro';
+  onChangeStudioMode?: (mode: 'simple' | 'pro') => void;
   isPlaying: boolean;
   isRecording: boolean;
   currentBeat: number;
@@ -77,6 +79,8 @@ interface TransportBarProps {
 
 export const TransportBar: React.FC<TransportBarProps> = ({
   project,
+  studioMode = 'simple',
+  onChangeStudioMode,
   isPlaying,
   isRecording,
   currentBeat,
@@ -116,8 +120,10 @@ export const TransportBar: React.FC<TransportBarProps> = ({
 }) => {
   const [toolsOpen, setToolsOpen] = useState(false);
   const [mobileTempoOpen, setMobileTempoOpen] = useState(false);
+  const [desktopTempoOpen, setDesktopTempoOpen] = useState(false);
   const toolsRef = useRef<HTMLDivElement>(null);
   const tempoRef = useRef<HTMLDivElement>(null);
+  const desktopTempoRef = useRef<HTMLDivElement>(null);
   const tapTimesRef = useRef<number[]>([]);
 
   const timeSeconds = beatsToSeconds(currentBeat, project.bpm);
@@ -125,7 +131,7 @@ export const TransportBar: React.FC<TransportBarProps> = ({
   const anyPanelOpen = showLoopDrawer || showPresetDrawer || showInspector;
 
   useEffect(() => {
-    if (!toolsOpen && !mobileTempoOpen) return;
+    if (!toolsOpen && !mobileTempoOpen && !desktopTempoOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
       if (toolsOpen && toolsRef.current && !toolsRef.current.contains(target)) {
@@ -134,11 +140,15 @@ export const TransportBar: React.FC<TransportBarProps> = ({
       if (mobileTempoOpen && tempoRef.current && !tempoRef.current.contains(target)) {
         setMobileTempoOpen(false);
       }
+      if (desktopTempoOpen && desktopTempoRef.current && !desktopTempoRef.current.contains(target)) {
+        setDesktopTempoOpen(false);
+      }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setToolsOpen(false);
         setMobileTempoOpen(false);
+        setDesktopTempoOpen(false);
       }
     };
     window.addEventListener('pointerdown', onPointerDown);
@@ -147,7 +157,7 @@ export const TransportBar: React.FC<TransportBarProps> = ({
       window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [mobileTempoOpen, toolsOpen]);
+  }, [desktopTempoOpen, mobileTempoOpen, toolsOpen]);
 
   const handleTapTempo = () => {
     const now = performance.now();
@@ -234,31 +244,33 @@ export const TransportBar: React.FC<TransportBarProps> = ({
           </div>
         </div>
 
-        {/* Center (Desktop lg+): Transport + Precision DAW LCD */}
+        {/* Center (Desktop lg+): Calm Simple Transport OR Full Pro Console */}
         <div className="hidden lg:flex items-center gap-2 shrink-0">
           <div className="flex items-center gap-0.5 rounded-lg border border-[#303542] bg-[#0B0D12] p-0.5">
             <button
               type="button"
               onClick={onReturnZero}
               className="flex h-8 w-8 items-center justify-center rounded-md text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9] transition-colors"
-              title="Return to bar 1 (Home)"
+              title="Back to Start (Home)"
               aria-label="Return to start"
             >
               <SkipBack className="h-3.5 w-3.5" />
             </button>
-            <button
-              type="button"
-              onClick={onStop}
-              className="flex h-8 w-8 items-center justify-center rounded-md text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9] transition-colors"
-              title="Stop"
-              aria-label="Stop playback"
-            >
-              <Square className="h-3.5 w-3.5" />
-            </button>
+            {studioMode === 'pro' && (
+              <button
+                type="button"
+                onClick={onStop}
+                className="flex h-8 w-8 items-center justify-center rounded-md text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9] transition-colors"
+                title="Stop"
+                aria-label="Stop playback"
+              >
+                <Square className="h-3.5 w-3.5" />
+              </button>
+            )}
             <button
               type="button"
               onClick={onTogglePlay}
-              className={`flex h-8 w-9 items-center justify-center rounded-md transition-colors ${
+              className={`flex h-8 items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                 isPlaying
                   ? 'bg-[#3B82F6] text-white'
                   : 'bg-[#20242F] text-[#F1F3F9] hover:bg-[#3B82F6] hover:text-white'
@@ -267,15 +279,16 @@ export const TransportBar: React.FC<TransportBarProps> = ({
               aria-label={isPlaying ? 'Pause' : 'Play'}
             >
               {isPlaying ? (
-                <Pause className="h-4 w-4 fill-current" />
+                <Pause className="h-3.5 w-3.5 fill-current" />
               ) : (
-                <Play className="h-4 w-4 fill-current ml-0.5" />
+                <Play className="h-3.5 w-3.5 fill-current" />
               )}
+              {studioMode === 'simple' && <span>{isPlaying ? 'Pause' : 'Play'}</span>}
             </button>
             <button
               type="button"
               onClick={onToggleRecord}
-              className={`flex h-8 w-8 items-center justify-center rounded-md transition-colors ${
+              className={`flex h-8 items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                 isRecording || countInBeat !== null
                   ? 'bg-[#EF4444] text-white'
                   : 'text-[#EF4444] hover:bg-[#EF4444]/15'
@@ -283,7 +296,10 @@ export const TransportBar: React.FC<TransportBarProps> = ({
               title="Record microphone onto armed track"
               aria-label={isRecording ? 'Stop recording' : 'Start recording'}
             >
-              <Circle className="h-3.5 w-3.5 fill-current" />
+              <Circle className="h-3 w-3 fill-current" />
+              {studioMode === 'simple' && (
+                <span>{isRecording ? 'Stop Rec' : 'Rec'}</span>
+              )}
             </button>
             <button
               type="button"
@@ -293,108 +309,249 @@ export const TransportBar: React.FC<TransportBarProps> = ({
                   ? 'bg-[#3B82F6]/20 text-[#3B82F6]'
                   : 'text-[#646D82] hover:bg-[#20242F] hover:text-[#F1F3F9]'
               }`}
-              title="Toggle loop region"
+              title="Loop playback"
               aria-label="Toggle loop"
             >
               <Repeat className="h-3.5 w-3.5" />
             </button>
           </div>
 
-          <div
-            className="flex items-center gap-2 rounded-lg border border-[#303542] studio-lcd px-2.5 py-1 font-mono tabular-nums"
-            style={{ fontStyle: 'normal' }}
-          >
-            <span className="text-xs font-semibold text-[#F1F3F9] min-w-[56px]">
-              {countInBeat !== null
-                ? `IN ${countInBeat}`
-                : formatBarBeat(currentBeat, beatsPerBar)}
-            </span>
-            <span className="text-xs text-[#60A5FA] min-w-[74px] text-right">
-              {formatTimecode(timeSeconds)}
-            </span>
-
-            <div className="h-4 w-px bg-[#303542]" />
-
-            <div className="flex items-center gap-1">
-              <input
-                type="number"
-                min={40}
-                max={240}
-                value={project.bpm}
-                onChange={(e) => {
-                  const v = Math.max(40, Math.min(240, Number(e.target.value) || 120));
-                  onChangeBpm(v);
-                }}
-                aria-label="Project BPM"
-                className="w-10 bg-transparent text-xs font-semibold text-[#3B82F6] focus:outline-none text-right"
-              />
-              <span className="text-[10px] text-[#646D82]">BPM</span>
+          {studioMode === 'simple' ? (
+            <div ref={desktopTempoRef} className="relative">
               <button
                 type="button"
-                onClick={handleTapTempo}
-                className="ml-0.5 rounded border border-[#303542] bg-[#151821] px-1.5 py-0.5 font-sans text-[10px] font-medium text-[#9299AB] hover:border-[#EF4444] hover:text-[#F1F3F9] transition-colors"
-                title="Tap tempo"
+                onClick={() => setDesktopTempoOpen((v) => !v)}
+                className={`flex h-9 items-center gap-2.5 rounded-lg border px-3 font-mono text-xs tabular-nums transition-colors ${
+                  desktopTempoOpen
+                    ? 'border-[#3B82F6] bg-[#3B82F6]/12'
+                    : 'border-[#303542] studio-lcd hover:border-[#3B82F6]/60'
+                }`}
+                style={{ fontStyle: 'normal' }}
+                title="Click to adjust speed (BPM) or song key"
               >
-                Tap
+                <span className="font-semibold text-[#F1F3F9]">
+                  {countInBeat !== null
+                    ? `IN ${countInBeat}`
+                    : formatTimecode(timeSeconds).slice(0, 8)}
+                </span>
+                <span className="h-3.5 w-px bg-[#303542]" />
+                <span className="text-[#60A5FA] font-semibold">
+                  {project.bpm} BPM
+                </span>
+                <span className="text-[#9299AB] font-sans text-[11px]">
+                  {project.rootKey} {shortScaleLabel}
+                </span>
+                <ChevronDown className="h-3 w-3 text-[#646D82]" />
               </button>
-            </div>
 
-            {onChangeTimeSignature && (
-              <>
-                <div className="h-4 w-px bg-[#303542]" />
-                <select
-                  value={project.timeSignature || '4/4'}
-                  onChange={(e) =>
-                    onChangeTimeSignature(e.target.value as Project['timeSignature'])
-                  }
-                  aria-label="Time signature"
-                  className="bg-transparent text-xs font-semibold text-[#F1F3F9] focus:outline-none"
+              {desktopTempoOpen && (
+                <div className="absolute left-0 top-[calc(100%+6px)] z-50 w-72 rounded-2xl border border-[#303542] bg-[#151821] p-3.5 shadow-2xl space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[#F1F3F9]">Song Speed &amp; Key</span>
+                    <span className="font-mono text-[11px] text-[#60A5FA] tabular-nums" style={{ fontStyle: 'normal' }}>
+                      Bar {formatBarBeat(currentBeat, beatsPerBar)}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onChangeBpm(Math.max(40, project.bpm - 1))}
+                      className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#303542] bg-[#0B0D12] text-sm font-bold text-[#F1F3F9] hover:border-[#3B82F6]"
+                      aria-label="Decrease BPM"
+                    >
+                      -
+                    </button>
+                    <input
+                      type="number"
+                      min={40}
+                      max={240}
+                      value={project.bpm}
+                      onChange={(e) =>
+                        onChangeBpm(Math.max(40, Math.min(240, Number(e.target.value) || 120)))
+                      }
+                      className="h-9 flex-1 rounded-lg border border-[#303542] bg-[#0B0D12] text-center font-mono text-sm font-bold text-[#60A5FA] focus:outline-none"
+                      style={{ fontStyle: 'normal' }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => onChangeBpm(Math.min(240, project.bpm + 1))}
+                      className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#303542] bg-[#0B0D12] text-sm font-bold text-[#F1F3F9] hover:border-[#3B82F6]"
+                      aria-label="Increase BPM"
+                    >
+                      +
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleTapTempo}
+                      className="h-9 rounded-lg border border-[#303542] bg-[#20242F] px-3 text-xs font-semibold text-[#F1F3F9] hover:border-[#EF4444]"
+                    >
+                      Tap
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="space-y-1">
+                      <span className="block text-[10px] text-[#9299AB]">Key</span>
+                      <select
+                        value={project.rootKey}
+                        onChange={(e) => onChangeKey(e.target.value as RootKey)}
+                        className="h-9 w-full rounded-lg border border-[#303542] bg-[#0B0D12] px-2 text-xs font-semibold text-[#F1F3F9]"
+                      >
+                        {ROOT_KEYS.map((k) => (
+                          <option key={k} value={k}>
+                            {k}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="space-y-1">
+                      <span className="block text-[10px] text-[#9299AB]">Scale</span>
+                      <select
+                        value={project.scale}
+                        onChange={(e) => onChangeScale(e.target.value as ScaleType)}
+                        className="h-9 w-full rounded-lg border border-[#303542] bg-[#0B0D12] px-2 text-xs font-medium text-[#F1F3F9]"
+                      >
+                        {Object.entries(SCALE_LABELS).map(([id, label]) => (
+                          <option key={id} value={id}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div
+              className="flex items-center gap-2 rounded-lg border border-[#303542] studio-lcd px-2.5 py-1 font-mono tabular-nums"
+              style={{ fontStyle: 'normal' }}
+            >
+              <span className="text-xs font-semibold text-[#F1F3F9] min-w-[56px]">
+                {countInBeat !== null
+                  ? `IN ${countInBeat}`
+                  : formatBarBeat(currentBeat, beatsPerBar)}
+              </span>
+              <span className="text-xs text-[#60A5FA] min-w-[74px] text-right">
+                {formatTimecode(timeSeconds)}
+              </span>
+
+              <div className="h-4 w-px bg-[#303542]" />
+
+              <div className="flex items-center gap-1">
+                <input
+                  type="number"
+                  min={40}
+                  max={240}
+                  value={project.bpm}
+                  onChange={(e) => {
+                    const v = Math.max(40, Math.min(240, Number(e.target.value) || 120));
+                    onChangeBpm(v);
+                  }}
+                  aria-label="Project BPM"
+                  className="w-10 bg-transparent text-xs font-semibold text-[#3B82F6] focus:outline-none text-right"
+                />
+                <span className="text-[10px] text-[#646D82]">BPM</span>
+                <button
+                  type="button"
+                  onClick={handleTapTempo}
+                  className="ml-0.5 rounded border border-[#303542] bg-[#151821] px-1.5 py-0.5 font-sans text-[10px] font-medium text-[#9299AB] hover:border-[#EF4444] hover:text-[#F1F3F9] transition-colors"
+                  title="Tap tempo"
                 >
-                  <option value="4/4" className="bg-[#151821]">4/4</option>
-                  <option value="3/4" className="bg-[#151821]">3/4</option>
-                  <option value="6/8" className="bg-[#151821]">6/8</option>
+                  Tap
+                </button>
+              </div>
+
+              {onChangeTimeSignature && (
+                <>
+                  <div className="h-4 w-px bg-[#303542]" />
+                  <select
+                    value={project.timeSignature || '4/4'}
+                    onChange={(e) =>
+                      onChangeTimeSignature(e.target.value as Project['timeSignature'])
+                    }
+                    aria-label="Time signature"
+                    className="bg-transparent text-xs font-semibold text-[#F1F3F9] focus:outline-none"
+                  >
+                    <option value="4/4" className="bg-[#151821]">4/4</option>
+                    <option value="3/4" className="bg-[#151821]">3/4</option>
+                    <option value="6/8" className="bg-[#151821]">6/8</option>
+                  </select>
+                </>
+              )}
+
+              <div className="h-4 w-px bg-[#303542]" />
+
+              <div className="flex items-center gap-1">
+                <select
+                  value={project.rootKey}
+                  onChange={(e) => onChangeKey(e.target.value as RootKey)}
+                  className="bg-transparent text-xs font-semibold text-[#F1F3F9] focus:outline-none"
+                  aria-label="Project root key"
+                >
+                  {ROOT_KEYS.map((k) => (
+                    <option key={k} value={k} className="bg-[#151821]">
+                      {k}
+                    </option>
+                  ))}
                 </select>
-              </>
-            )}
-
-            <div className="h-4 w-px bg-[#303542]" />
-
-            <div className="flex items-center gap-1">
-              <select
-                value={project.rootKey}
-                onChange={(e) => onChangeKey(e.target.value as RootKey)}
-                className="bg-transparent text-xs font-semibold text-[#F1F3F9] focus:outline-none"
-                aria-label="Project root key"
-              >
-                {ROOT_KEYS.map((k) => (
-                  <option key={k} value={k} className="bg-[#151821]">
-                    {k}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={project.scale}
-                onChange={(e) => onChangeScale(e.target.value as ScaleType)}
-                className="bg-transparent text-xs text-[#9299AB] focus:outline-none max-w-[82px]"
-                aria-label="Project scale"
-              >
-                {Object.entries(SCALE_LABELS).map(([id, label]) => (
-                  <option key={id} value={id} className="bg-[#151821]">
-                    {label}
-                  </option>
-                ))}
-              </select>
+                <select
+                  value={project.scale}
+                  onChange={(e) => onChangeScale(e.target.value as ScaleType)}
+                  className="bg-transparent text-xs text-[#9299AB] focus:outline-none max-w-[82px]"
+                  aria-label="Project scale"
+                >
+                  {Object.entries(SCALE_LABELS).map(([id, label]) => (
+                    <option key={id} value={id} className="bg-[#151821]">
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
-          </div>
+          )}
         </div>
 
-        {/* Right: Single Unified Tools Button + Export CTA */}
+        {/* Right: Simple/Pro Mode Switch + Tools Button + Export CTA */}
         <div className="flex items-center gap-1.5 shrink-0">
+          {onChangeStudioMode && (
+            <div
+              className="hidden sm:flex items-center rounded-lg border border-[#303542] bg-[#0B0D12] p-0.5"
+              role="group"
+              aria-label="Studio complexity mode"
+            >
+              <button
+                type="button"
+                onClick={() => onChangeStudioMode('simple')}
+                className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  studioMode === 'simple'
+                    ? 'bg-[#22C55E]/20 text-[#22C55E]'
+                    : 'text-[#9299AB] hover:text-[#F1F3F9]'
+                }`}
+                title="Beginner-friendly studio layout"
+              >
+                Simple
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeStudioMode('pro')}
+                className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  studioMode === 'pro'
+                    ? 'bg-[#3B82F6] text-white'
+                    : 'text-[#9299AB] hover:text-[#F1F3F9]'
+                }`}
+                title="Show all pro controls, EQ knobs, and automation lanes"
+              >
+                Pro
+              </button>
+            </div>
+          )}
+
           <div ref={toolsRef} className="relative">
             <button
               type="button"
               onClick={() => {
                 setMobileTempoOpen(false);
+                setDesktopTempoOpen(false);
                 setToolsOpen((v) => !v);
               }}
               aria-expanded={toolsOpen}
@@ -420,7 +577,37 @@ export const TransportBar: React.FC<TransportBarProps> = ({
                 role="menu"
                 className="fixed inset-x-3 top-14 sm:absolute sm:inset-x-auto sm:right-0 sm:top-10 z-50 sm:w-80 max-h-[75dvh] overflow-y-auto studio-scroll rounded-2xl border border-[#303542] bg-[#151821] p-2.5 shadow-2xl"
               >
-                {/* Mobile Undo / Redo Row (saves header clutter on phones) */}
+                {/* Mobile Simple / Pro Mode + Undo / Redo */}
+                {onChangeStudioMode && (
+                  <div className="flex sm:hidden items-center justify-between gap-2 pb-2 mb-2 border-b border-[#303542]">
+                    <span className="px-1 text-xs font-medium text-[#9299AB]">Studio Mode</span>
+                    <div className="grid grid-cols-2 rounded-lg border border-[#303542] bg-[#0B0D12] p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => onChangeStudioMode('simple')}
+                        className={`rounded-md px-3 py-1 text-xs font-semibold transition-colors ${
+                          studioMode === 'simple'
+                            ? 'bg-[#22C55E]/20 text-[#22C55E]'
+                            : 'text-[#9299AB]'
+                        }`}
+                      >
+                        Simple
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onChangeStudioMode('pro')}
+                        className={`rounded-md px-3 py-1 text-xs font-semibold transition-colors ${
+                          studioMode === 'pro'
+                            ? 'bg-[#3B82F6] text-white'
+                            : 'text-[#9299AB]'
+                        }`}
+                      >
+                        Pro
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="flex lg:hidden items-center justify-between gap-2 pb-2 mb-2 border-b border-[#303542]">
                   <button
                     type="button"

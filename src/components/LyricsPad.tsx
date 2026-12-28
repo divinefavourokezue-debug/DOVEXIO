@@ -99,25 +99,25 @@ export const LyricsPad: React.FC<LyricsPadProps> = ({ lyrics, onUpdateLyrics, on
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-3 sm:p-6"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-0 sm:p-6"
       onClick={onClose}
     >
       <div
-        className="flex h-[88dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[#303542] bg-[#151821] shadow-2xl"
+        className="flex h-[100dvh] sm:h-[88dvh] w-full max-w-2xl flex-col overflow-hidden rounded-none sm:rounded-2xl border-0 sm:border border-[#303542] bg-[#151821] pb-[env(safe-area-inset-bottom)] sm:pb-0 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Header */}
-        <div className="flex h-12 shrink-0 items-center justify-between border-b border-[#303542] bg-[#0B0D12] px-4">
-          <div className="flex items-center gap-2">
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#EF4444]/18 text-[#EF4444]">
+        <div className="flex h-13 sm:h-12 shrink-0 items-center justify-between border-b border-[#303542] bg-[#0B0D12] px-4">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#EF4444]/18 text-[#EF4444]">
               <FileText className="h-4 w-4" />
             </div>
-            <span className="font-display text-sm font-bold tracking-wider text-[#F1F3F9]">
-              BandLab-Style Lyrics Pad
+            <span className="font-display text-sm font-bold tracking-wider text-[#F1F3F9] truncate">
+              Lyrics Pad
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             {toast && (
               <span className="hidden sm:inline font-mono text-[10px] text-[#22D3EE] animate-pulse">
                 {toast}
@@ -126,21 +126,21 @@ export const LyricsPad: React.FC<LyricsPadProps> = ({ lyrics, onUpdateLyrics, on
             <button
               type="button"
               onClick={onClose}
-              className="flex h-7 w-7 items-center justify-center rounded-md text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9]"
+              className="flex h-9 w-9 sm:h-7 sm:w-7 items-center justify-center rounded-lg text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9]"
               aria-label="Close lyrics pad"
             >
-              <X className="h-4 w-4" />
+              <X className="h-4.5 w-4.5 sm:h-4 sm:w-4" />
             </button>
           </div>
         </div>
 
         {/* Tab Switcher & Song Title */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#303542] bg-[#151821] px-4 py-2.5">
-          <div className="flex items-center gap-1.5">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5 sm:gap-3 border-b border-[#303542] bg-[#151821] px-3 sm:px-4 py-2.5">
+          <div className="grid grid-cols-2 sm:flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => setActiveTab('current')}
-              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+              className={`flex min-h-[38px] sm:min-h-0 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
                 activeTab === 'current'
                   ? 'bg-[#EF4444]/16 text-[#F1F3F9] border border-[#EF4444]/45'
                   : 'text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9]'
@@ -152,30 +152,30 @@ export const LyricsPad: React.FC<LyricsPadProps> = ({ lyrics, onUpdateLyrics, on
             <button
               type="button"
               onClick={() => setActiveTab('saved')}
-              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+              className={`flex min-h-[38px] sm:min-h-0 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
                 activeTab === 'saved'
                   ? 'bg-[#3B82F6]/16 text-[#F1F3F9] border border-[#3B82F6]/45'
                   : 'text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9]'
               }`}
             >
               <BookOpen className="h-3.5 w-3.5 text-[#3B82F6]" />
-              <span>Saved Library ({savedSongs.length})</span>
+              <span>Saved ({savedSongs.length})</span>
             </button>
           </div>
 
           {activeTab === 'current' && (
-            <div className="flex items-center gap-2">
+            <div className="flex w-full sm:w-auto items-center gap-2">
               <input
                 type="text"
                 value={songTitle}
                 onChange={(e) => setSongTitle(e.target.value)}
                 placeholder="Song Title..."
-                className="h-8 w-36 sm:w-44 rounded-lg border border-[#303542] bg-[#0B0D12] px-2.5 font-display text-xs text-[#F1F3F9] focus:border-[#EF4444] focus:outline-none"
+                className="h-10 sm:h-8 flex-1 min-w-0 sm:w-44 rounded-lg border border-[#303542] bg-[#0B0D12] px-3 sm:px-2.5 font-display text-base sm:text-xs text-[#F1F3F9] focus:border-[#EF4444] focus:outline-none"
               />
               <button
                 type="button"
                 onClick={handleSaveToLibrary}
-                className="flex h-8 items-center gap-1 rounded-lg bg-[#EF4444] px-3 font-mono text-[10px] font-semibold uppercase tracking-wider text-white shadow-md hover:bg-[#DC2626]"
+                className="flex h-10 sm:h-8 shrink-0 items-center gap-1 rounded-lg bg-[#EF4444] px-4 sm:px-3 font-mono text-xs sm:text-[10px] font-semibold uppercase tracking-wider text-white shadow-md hover:bg-[#DC2626]"
               >
                 <span>Save</span>
               </button>
@@ -205,17 +205,17 @@ export const LyricsPad: React.FC<LyricsPadProps> = ({ lyrics, onUpdateLyrics, on
                   <button
                     type="button"
                     onClick={handleCopyClipboard}
-                    className="flex items-center gap-1.5 rounded-lg border border-[#303542] bg-[#151821] px-3 py-1.5 text-xs text-[#F1F3F9] hover:border-[#3B82F6]"
+                    className="flex h-9 sm:h-8 items-center gap-1.5 rounded-lg border border-[#303542] bg-[#151821] px-3 text-xs text-[#F1F3F9] hover:border-[#3B82F6]"
                   >
-                    <Copy className="h-3 w-3 text-[#3B82F6]" />
+                    <Copy className="h-3.5 w-3.5 sm:h-3 sm:w-3 text-[#3B82F6]" />
                     <span>Copy</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleExportTxt}
-                    className="flex items-center gap-1.5 rounded-lg border border-[#303542] bg-[#151821] px-3 py-1.5 text-xs text-[#F1F3F9] hover:border-[#22D3EE]"
+                    className="flex h-9 sm:h-8 items-center gap-1.5 rounded-lg border border-[#303542] bg-[#151821] px-3 text-xs text-[#F1F3F9] hover:border-[#22D3EE]"
                   >
-                    <Download className="h-3 w-3 text-[#22D3EE]" />
+                    <Download className="h-3.5 w-3.5 sm:h-3 sm:w-3 text-[#22D3EE]" />
                     <span>Export .txt</span>
                   </button>
                 </div>
