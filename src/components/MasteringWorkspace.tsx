@@ -1,13 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
-  Check,
   Download,
   Loader2,
   Power,
   RotateCcw,
   Sparkles,
-  Wand2,
 } from 'lucide-react';
 import {
   DEFAULT_MASTER,
@@ -16,7 +14,6 @@ import {
   MasterSettings,
   MixMetrics,
   Project,
-  SmartMasterResult,
 } from '../types/studio';
 import { MASTER_LIBRARY_PRESETS } from '../lib/presetLibrary';
 import { MASTERING_PROFILES } from '../lib/fxPresetsCatalog';
@@ -31,13 +28,6 @@ interface MasteringWorkspaceProps {
   onOpenExport: () => void;
 }
 
-const TARGET_OPTIONS = [
-  { id: 'streaming', label: 'Streaming (-14 LUFS)' },
-  { id: 'club', label: 'Club / Loud (-9 LUFS)' },
-  { id: 'youtube', label: 'Video / YouTube (-13 LUFS)' },
-  { id: 'dynamic', label: 'Dynamic (-16 LUFS)' },
-] as const;
-
 export const MasteringWorkspace: React.FC<MasteringWorkspaceProps> = ({
   project,
   metersRef,
@@ -45,13 +35,9 @@ export const MasteringWorkspace: React.FC<MasteringWorkspaceProps> = ({
   onOpenExport,
 }) => {
   const m = project.master;
-  const [targetPlatform, setTargetPlatform] =
-    useState<'streaming' | 'club' | 'youtube' | 'dynamic'>('streaming');
   const [analyzing, setAnalyzing] = useState(false);
   const [measuredMetrics, setMeasuredMetrics] = useState<MixMetrics | null>(null);
-  const [smartResult, setSmartResult] = useState<SmartMasterResult | null>(null);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
-  const [appliedSmart, setAppliedSmart] = useState(false);
 
   const lufsTextRef = useRef<HTMLDivElement>(null);
   const peakTextRef = useRef<HTMLDivElement>(null);
@@ -132,7 +118,6 @@ export const MasteringWorkspace: React.FC<MasteringWorkspaceProps> = ({
 
   const runMixAnalysis = async () => {
     setAnalysisError(null);
-    setAppliedSmart(false);
     setAnalyzing(true);
     try {
       const rendered = await renderProjectOffline(project, audioEngine.getAllAssetBuffers(), {
@@ -142,28 +127,11 @@ export const MasteringWorkspace: React.FC<MasteringWorkspaceProps> = ({
       });
       const measured = analyzeAudioBufferMetrics(rendered);
       setMeasuredMetrics(measured);
-
-      const res = await fetch('/api/studio/master', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...measured,
-          genre: project.genre || 'pop',
-          targetPlatform,
-          trackCount: project.tracks.length,
-          bpm: project.bpm,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Smart Mastering calibration unavailable offline.');
-      }
-      setSmartResult(data as SmartMasterResult);
     } catch (err) {
       setAnalysisError(
         err instanceof Error
           ? err.message
-          : 'Analyzed mix locally; cloud calibration offline — use presets or manual dials below.'
+          : 'Could not measure mix right now. Try again after loading or recording audio.'
       );
     } finally {
       setAnalyzing(false);
@@ -282,25 +250,14 @@ export const MasteringWorkspace: React.FC<MasteringWorkspaceProps> = ({
             </div>
           </div>
 
-          {/* Analyze Mix Panel */}
+          {/* Local Mix Metering Panel */}
           <div className="lg:col-span-5 rounded-2xl border border-[#303542] studio-rack-panel p-4 flex flex-col justify-between space-y-4">
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-[#F1F3F9]">
-                  Mix Analysis &amp; Calibration
+                  Offline Mix Metering
                 </span>
-                <select
-                  value={targetPlatform}
-                  onChange={(e) => setTargetPlatform(e.target.value as typeof targetPlatform)}
-                  className="h-7 rounded-lg border border-[#303542] bg-[#0B0D12] px-2 text-[11px] text-[#F1F3F9] focus:border-[#3B82F6] focus:outline-none"
-                  aria-label="Target loudness profile"
-                >
-                  {TARGET_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id} className="bg-[#151821]">
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
+                <span className="font-mono text-[10px] text-[#646D82]">LOCAL DSP</span>
               </div>
 
               <button
@@ -316,8 +273,8 @@ export const MasteringWorkspace: React.FC<MasteringWorkspaceProps> = ({
                   </>
                 ) : (
                   <>
-                    <Wand2 className="h-4 w-4" />
-                    <span>Analyze Mix</span>
+                    <Activity className="h-4 w-4" />
+                    <span>Measure Mix</span>
                   </>
                 )}
               </button>
@@ -361,36 +318,10 @@ export const MasteringWorkspace: React.FC<MasteringWorkspaceProps> = ({
                 </div>
               ) : (
                 <p className="text-xs text-[#9299AB] leading-relaxed">
-                  Click Analyze Mix to measure actual integrated LUFS, true peak, crest factor, and low/mid/high balance across your rendered timeline. Works completely offline for metering.
+                  Click Measure Mix to calculate integrated LUFS, true peak, crest factor, and low/mid/high balance across your rendered timeline directly in your browser.
                 </p>
               )}
             </div>
-
-            {smartResult && (
-              <div className="rounded-xl border border-[#3B82F6]/45 bg-[#3B82F6]/10 p-3 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-[#F1F3F9]">
-                    {smartResult.presetName}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onUpdateMaster({
-                        ...smartResult.settings,
-                        bypassMasterFx: false,
-                        presetName: smartResult.presetName,
-                      });
-                      setAppliedSmart(true);
-                    }}
-                    className="flex items-center gap-1 rounded-lg bg-[#22C55E] px-2.5 py-1 text-[11px] font-semibold text-[#0B0D12] hover:brightness-110"
-                  >
-                    {appliedSmart ? <Check className="h-3 w-3" /> : null}
-                    <span>{appliedSmart ? 'Applied' : 'Apply Mastering'}</span>
-                  </button>
-                </div>
-                <p className="text-[11px] text-[#9299AB]">{smartResult.summary}</p>
-              </div>
-            )}
           </div>
         </div>
 

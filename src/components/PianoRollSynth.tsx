@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Eraser, Lock, Magnet, Plus, Sparkles } from 'lucide-react';
+import { Eraser, Lock, Magnet, Plus } from 'lucide-react';
 import {
   Clip,
   MidiNote,
@@ -32,7 +32,6 @@ interface PianoRollSynthProps {
   onUpdateSynth: (trackId: string, synth: SynthSettings) => void;
   onUpdateMidiNotes: (trackId: string, clipId: string, notes: MidiNote[]) => void;
   onCreateSynthTrackAndClip: () => void;
-  onOpenChordSuggester: () => void;
 }
 
 // MIDI pitches C5 (72) down to C3 (48)
@@ -53,7 +52,6 @@ export const PianoRollSynth: React.FC<PianoRollSynthProps> = ({
   onUpdateSynth,
   onUpdateMidiNotes,
   onCreateSynthTrackAndClip,
-  onOpenChordSuggester,
 }) => {
   const [snapBeats, setSnapBeats] = useState(0.5);
   const [scaleLock, setScaleLock] = useState(false);
@@ -102,7 +100,7 @@ export const PianoRollSynth: React.FC<PianoRollSynthProps> = ({
           No MIDI synth clip selected
         </p>
         <p className="mt-1 max-w-sm text-xs text-[#9299AB]">
-          Create a synth clip to draw notes on the piano roll, shape ADSR & filter tones, or insert chord progressions.
+          Create a synth clip to draw notes on the piano roll and shape ADSR &amp; filter tones.
         </p>
         <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
           <button
@@ -112,14 +110,6 @@ export const PianoRollSynth: React.FC<PianoRollSynthProps> = ({
           >
             <Plus className="h-3.5 w-3.5" />
             <span>Add Synth Clip</span>
-          </button>
-          <button
-            type="button"
-            onClick={onOpenChordSuggester}
-            className="flex h-9 items-center gap-1.5 rounded-lg border border-[#303542] bg-[#20242F] px-4 text-xs font-medium text-[#F1F3F9] hover:border-[#EF4444]"
-          >
-            <Sparkles className="h-3.5 w-3.5 text-[#EF4444]" />
-            <span>Chord Ideas</span>
           </button>
         </div>
       </div>
@@ -352,15 +342,6 @@ export const PianoRollSynth: React.FC<PianoRollSynthProps> = ({
           >
             <Magnet className="h-3 w-3 text-[#3B82F6]" />
             <span className="hidden sm:inline">Quantize</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenChordSuggester}
-            className="flex h-7 items-center gap-1 rounded-lg border border-[#303542] bg-[#20242F] px-2 text-[11px] text-[#F87171] hover:border-[#EF4444] transition-colors"
-          >
-            <Sparkles className="h-3 w-3" />
-            <span>Chords</span>
           </button>
 
           <button

@@ -301,21 +301,6 @@ export interface LoopItem {
   description: string;
 }
 
-export interface ChordItem {
-  symbol: string;
-  startBeat: number;
-  durationBeats: number;
-  midiNotes: number[];
-  role: string;
-}
-
-export interface ChordSuggestionProgression {
-  title: string;
-  vibe: string;
-  romanNumerals: string;
-  chords: ChordItem[];
-}
-
 export interface MixMetrics {
   peakDb: number;
   rmsDb: number;
@@ -325,27 +310,6 @@ export interface MixMetrics {
   midEnergyDb: number;
   highEnergyDb: number;
   durationSeconds: number;
-}
-
-export interface SmartMasterResult {
-  presetName: string;
-  summary: string;
-  targetLufs: number;
-  notes: string[];
-  settings: {
-    eqLowGain: number;
-    eqMidGain: number;
-    eqMidFreq: number;
-    eqHighGain: number;
-    compThreshold: number;
-    compRatio: number;
-    compAttack: number;
-    compRelease: number;
-    warmth: number;
-    stereoWidth: number;
-    makeupGain: number;
-    limiterCeiling: number;
-  };
 }
 
 export interface TrackMeterLevel {

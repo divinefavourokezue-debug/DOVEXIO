@@ -19,13 +19,11 @@ import {
   Repeat,
   SkipBack,
   SlidersHorizontal,
-  Sparkles,
   Square,
   Sun,
   Timer,
   Undo2,
   Volume2,
-  Wand2,
 } from 'lucide-react';
 import { Project, RootKey, ScaleType } from '../types/studio';
 import {
@@ -72,8 +70,6 @@ interface TransportBarProps {
   onTogglePresetDrawer: () => void;
   onToggleInspector?: () => void;
   onOpenCommandPalette?: () => void;
-  onOpenChordSuggester: () => void;
-  onOpenSmartMaster: () => void;
   onOpenInstruments?: () => void;
   onOpenExport: () => void;
   onOpenLyrics: () => void;
@@ -114,8 +110,6 @@ export const TransportBar: React.FC<TransportBarProps> = ({
   onTogglePresetDrawer,
   onToggleInspector,
   onOpenCommandPalette,
-  onOpenChordSuggester,
-  onOpenSmartMaster,
   onOpenInstruments,
   onOpenExport,
   onOpenLyrics,
@@ -505,26 +499,6 @@ export const TransportBar: React.FC<TransportBarProps> = ({
                   >
                     <FileText className="h-4 w-4 text-[#EF4444] shrink-0" />
                     <span className="truncate">Lyrics Pad</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => runAction(onOpenChordSuggester)}
-                    className="flex min-h-[40px] items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-[#F1F3F9] hover:bg-[#20242F] transition-colors"
-                  >
-                    <Sparkles className="h-4 w-4 text-[#3B82F6] shrink-0" />
-                    <span className="truncate">Chords</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => runAction(onOpenSmartMaster)}
-                    className="flex min-h-[40px] items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-[#F1F3F9] hover:bg-[#20242F] transition-colors"
-                  >
-                    <Wand2 className="h-4 w-4 text-[#EF4444] shrink-0" />
-                    <span className="truncate">Smart Master</span>
                   </button>
 
                   {onToggleInspector && (

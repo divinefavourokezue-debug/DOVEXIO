@@ -19,7 +19,6 @@ import {
   Sliders,
   Sparkles,
   Sun,
-  Wand2,
   X,
 } from 'lucide-react';
 import {
@@ -27,7 +26,6 @@ import {
   AudioClipData,
   AutomationPoint,
   BottomDockTab,
-  ChordSuggestionProgression,
   Clip,
   DrumClipData,
   EngineMeters,
@@ -101,8 +99,6 @@ import { VocalChainPanel } from './components/VocalChainPanel';
 import { MasteringWorkspace } from './components/MasteringWorkspace';
 import { SettingsView } from './components/SettingsView';
 import { SavePresetModal } from './components/SavePresetModal';
-import { SmartMasterModal } from './components/SmartMasterModal';
-import { ChordSuggesterModal } from './components/ChordSuggesterModal';
 import { ExportModal } from './components/ExportModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { StemlineLogo } from './components/StemlineLogo';
@@ -205,8 +201,6 @@ export default function App() {
     targetSection: StudioNavSection;
   }>({ open: false, initialTemplate: 'blank', targetSection: 'studio' });
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
-  const [showSmartMaster, setShowSmartMaster] = useState(false);
-  const [showChordSuggester, setShowChordSuggester] = useState(false);
   const [showExport, setShowExport] = useState(false);
   const [showLyricsModal, setShowLyricsModal] = useState(false);
 
@@ -1507,64 +1501,6 @@ export default function App() {
     };
   }, [handleCopyClip, handleDuplicateClip, handlePasteClip, handleSplitClip]);
 
-  const handleInsertChordProgression = useCallback(
-    (prog: ChordSuggestionProgression) => {
-      if (!activeProject) return;
-      const notes: MidiNote[] = [];
-      let maxEnd = 16;
-      prog.chords.forEach((c) => {
-        const end = c.startBeat + c.durationBeats;
-        if (end > maxEnd) maxEnd = end;
-        c.midiNotes.forEach((pitch, idx) => {
-          notes.push({
-            id: generateId('note'),
-            pitch,
-            startBeat: c.startBeat + idx * 0.03,
-            durationBeats: Math.max(0.5, c.durationBeats - 0.12),
-            velocity: 0.72,
-          });
-        });
-      });
-
-      const clip: Clip = {
-        id: generateId('clip'),
-        name: prog.title,
-        type: 'midi',
-        startBeat: 0,
-        durationBeats: maxEnd,
-        color: '#EF4444',
-        midi: { notes },
-      };
-
-      const targetSynth =
-        activeProject.tracks.find((t) => t.id === selectedTrackId && t.type === 'synth') ??
-        activeProject.tracks.find((t) => t.type === 'synth');
-
-      if (targetSynth) {
-        mutateProject((prev) => ({
-          ...prev,
-          tracks: prev.tracks.map((t) =>
-            t.id === targetSynth.id ? { ...t, clips: [...t.clips, clip] } : t
-          ),
-        }));
-        setSelectedTrackId(targetSynth.id);
-      } else {
-        const newSynth = {
-          ...createTrack('synth', 'Chords EP', activeProject.tracks.length),
-          synth: { ...SYNTH_PRESETS.rhodes_ep.settings },
-          clips: [clip],
-        };
-        mutateProject((prev) => ({ ...prev, tracks: [...prev.tracks, newSynth] }));
-        setSelectedTrackId(newSynth.id);
-      }
-      setSelectedClipId(clip.id);
-      setDockTab('piano');
-      setDockExpanded(true);
-      showToast(`Inserted "${prog.title}" chords.`);
-    },
-    [activeProject, mutateProject, selectedTrackId, showToast]
-  );
-
   // Derived active tracks/clips
   const activeDrumTrack = useMemo(
     () =>
@@ -1982,13 +1918,6 @@ export default function App() {
         onRun: () => void handleToggleRecord(),
       },
       {
-        id: 'act_chords',
-        label: 'Open Chord Suggester',
-        group: 'Compose',
-        disabled: !hasPrj,
-        onRun: () => setShowChordSuggester(true),
-      },
-      {
         id: 'act_export',
         label: 'Open Export Audio Modal',
         group: 'Export',
@@ -2175,7 +2104,6 @@ export default function App() {
             setSelectedTrackId(newTrack.id);
             setSelectedClipId(clip.id);
           }}
-          onOpenChordSuggester={() => setShowChordSuggester(true)}
         />
       );
     }
@@ -2189,7 +2117,6 @@ export default function App() {
           onSelectTrack={setSelectedTrackId}
           onUpdateTrack={handleUpdateTrack}
           onUpdateMaster={handleUpdateMaster}
-          onOpenSmartMaster={() => setShowSmartMaster(true)}
           onOpenPresets={(cat) => {
             setActiveSection('studio');
             openPresetsAt(cat);
@@ -2269,8 +2196,6 @@ export default function App() {
           }}
           onToggleInspector={() => setShowInspector((v) => !v)}
           onOpenCommandPalette={() => setCommandPaletteOpen(true)}
-          onOpenChordSuggester={() => setShowChordSuggester(true)}
-          onOpenSmartMaster={() => setShowSmartMaster(true)}
           onOpenInstruments={() => handleSelectNavSection('instruments')}
           onOpenExport={() => setShowExport(true)}
           onOpenLyrics={() => setShowLyricsModal(true)}
@@ -2578,7 +2503,6 @@ export default function App() {
                   onSelectTrack={setSelectedTrackId}
                   onUpdateTrack={handleUpdateTrack}
                   onUpdateMaster={handleUpdateMaster}
-                  onOpenSmartMaster={() => setShowSmartMaster(true)}
                   onOpenPresets={openPresetsAt}
                 />
               )}
@@ -2673,7 +2597,6 @@ export default function App() {
                     setSelectedTrackId(newTrack.id);
                     setSelectedClipId(clip.id);
                   }}
-                  onOpenChordSuggester={() => setShowChordSuggester(true)}
                 />
               )}
               {dockTab === 'vocal' && (
@@ -2974,21 +2897,6 @@ export default function App() {
       />
 
       {/* Studio Modals */}
-      {showSmartMaster && activeProject && (
-        <SmartMasterModal
-          project={activeProject}
-          onClose={() => setShowSmartMaster(false)}
-          onApplyMaster={handleUpdateMaster}
-        />
-      )}
-      {showChordSuggester && activeProject && (
-        <ChordSuggesterModal
-          project={activeProject}
-          activeSynthSettings={activeSynthTrack?.synth}
-          onClose={() => setShowChordSuggester(false)}
-          onInsertProgression={handleInsertChordProgression}
-        />
-      )}
       {showExport && activeProject && (
         <ExportModal project={activeProject} onClose={() => setShowExport(false)} />
       )}

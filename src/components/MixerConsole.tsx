@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Power, RotateCcw, Sliders, Upload, Wand2, X } from 'lucide-react';
+import { Power, RotateCcw, Sliders, Upload, X } from 'lucide-react';
 import {
   EngineMeters,
   MasterSettings,
@@ -20,7 +20,6 @@ interface MixerConsoleProps {
   onSelectTrack: (trackId: string) => void;
   onUpdateTrack: (trackId: string, patch: Partial<Track>) => void;
   onUpdateMaster: (patch: Partial<MasterSettings>) => void;
-  onOpenSmartMaster: () => void;
   onOpenPresets?: (category: PresetDrawerCategory) => void;
 }
 
@@ -31,7 +30,6 @@ export const MixerConsole: React.FC<MixerConsoleProps> = ({
   onSelectTrack,
   onUpdateTrack,
   onUpdateMaster,
-  onOpenSmartMaster,
   onOpenPresets,
 }) => {
   const meterRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -994,14 +992,6 @@ export const MixerConsole: React.FC<MixerConsoleProps> = ({
                 </option>
               ))}
             </select>
-            <button
-              type="button"
-              onClick={onOpenSmartMaster}
-              className="flex items-center gap-1 rounded-lg studio-brand-gradient px-2.5 py-1 text-[11px] font-semibold text-white hover:brightness-110 whitespace-nowrap"
-            >
-              <Wand2 className="h-3 w-3" />
-              <span>Smart</span>
-            </button>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
