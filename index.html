@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>DOVEXIO BY D.VORTEXX — Record. Mix. Master.</title>
+    <meta
+      name="description"
+      content="Industry-standard browser and installable music production studio with multi-track recording, drum sequencer, synth and piano roll, pro mixer, vocal pitch correction, built-in loops, smart mastering, chord suggestions, and local WAV export."
+    />
+    <meta property="og:title" content="DOVEXIO BY D.VORTEXX — Record. Mix. Master." />
+    <meta
+      property="og:description"
+      content="Industry-standard browser and installable music production studio with multi-track recording, drum sequencer, synth and piano roll, pro mixer, vocal pitch correction, built-in loops, smart mastering, chord suggestions, and local WAV export."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#0B0D12" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="DOVEXIO" />
+    <link rel="apple-touch-icon" href="/assets/aistudio/Glossy_Music_Media_Emblem_509ff0f2.png" />
+    <link rel="icon" type="image/png" href="/assets/aistudio/Glossy_Music_Media_Emblem_509ff0f2.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Playfair+Display:ital,wght@0,700;1,700&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem('stemline.settings.v1');
+          var theme = raw && JSON.parse(raw).theme;
+          var root = document.documentElement;
+          if (theme === 'light') {
+            root.classList.remove('dark');
+            root.classList.add('light');
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) meta.setAttribute('content', '#F3F5FA');
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-[#0B0D12] text-[#F1F3F9] antialiased selection:bg-[#3B82F6]/35 selection:text-[#F1F3F9]">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

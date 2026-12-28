@@ -1,0 +1,1902 @@
+import {
+  Clip,
+  DrumKitId,
+  EngineMeters,
+  MasterSettings,
+  Project,
+  ReverbSpaceId,
+  RootKey,
+  ScaleType,
+  SynthSettings,
+  Track,
+} from '../types/studio';
+import {
+  beatsToSeconds,
+  computeEffectiveTotalBeats,
+  dbToGain,
+  evaluateAutomation,
+  freqToMidi,
+  gainToDb,
+  getBeatsPerBar,
+  midiToNoteName,
+  secondsToBeats,
+  snapMidiToScale,
+} from './musicTheory';
+import {
+  createSaturationCurve,
+  createStudioReverbIR,
+  triggerDrumHit,
+  triggerMetronomeClick,
+  triggerSynthNote,
+} from './synthVoices';
+import {
+  createLiveVocalWorkletNode,
+  createTrackGateWorkletNodeSync,
+  ensureVocalWorkletModule,
+  updateWorkletScale,
+} from './livePitchWorklet';
+import { createMasterDspWorkletNode } from './masterDspWorklet';
+import { createPcmRecorderNode, PcmCaptureSession } from './pcmRecorderWorklet';
+import { encodeAudioBufferToWav } from './wavExporter';
+import {
+  BuiltFxChain,
+  buildFxDspChain,
+  computeFxChainSignature,
+} from './fxDspChain';
+
+interface TrackNodes {
+  input: GainNode;
+  hpFilter: BiquadFilterNode;
+  trackGate: AudioWorkletNode | null;
+  eqLow: BiquadFilterNode;
+  eqMid: BiquadFilterNode;
+  eqHigh: BiquadFilterNode;
+  deEss: BiquadFilterNode;
+  drive: WaveShaperNode;
+  lofiFilter: BiquadFilterNode;
+  comp: DynamicsCompressorNode;
+  compTrim: GainNode;
+  chorusHp: BiquadFilterNode;
+  chorusDelayL: DelayNode;
+  chorusDelayR: DelayNode;
+  chorusPanL: StereoPannerNode;
+  chorusPanR: StereoPannerNode;
+  chorusWet: GainNode;
+  chorusLfo: OscillatorNode;
+  fxChainIn: GainNode;
+  fxChainOut: GainNode;
+  fxChainHandle: BuiltFxChain | null;
+  fxChainSig: string;
+  sidechainGain: GainNode;
+  pan: StereoPannerNode;
+  fader: GainNode;
+  reverbSend: GainNode;
+  delaySend: GainNode;
+  analyser: AnalyserNode;
+  dataArray: Float32Array<ArrayBuffer>;
+  lastDriveAmount: number;
+}
+
+interface ActiveLiveVoice {
+  stop: () => void;
+}
+
+/**
+ * Autocorrelation-based monophonic pitch detector tuned for human vocals (75Hz - 1100Hz).
+ */
+function detectPitchHz(buffer: Float32Array, sampleRate: number): number | null {
+  const size = buffer.length;
+  let rms = 0;
+  for (let i = 0; i < size; i++) {
+    rms += buffer[i] * buffer[i];
+  }
+  rms = Math.sqrt(rms / size);
+  if (rms < 0.015) return null;
+
+  // Trim quiet edges for cleaner autocorrelation
+  let r1 = 0;
+  let r2 = size - 1;
+  const threshold = 0.2;
+  for (let i = 0; i < size / 2; i++) {
+    if (Math.abs(buffer[i]) < threshold) {
+      r1 = i;
+      break;
+    }
+  }
+  for (let i = 1; i < size / 2; i++) {
+    if (Math.abs(buffer[size - i]) < threshold) {
+      r2 = size - i;
+      break;
+    }
+  }
+
+  const trimmed = buffer.subarray(r1, r2);
+  const len = trimmed.length;
+  if (len < 128) return null;
+
+  const minLag = Math.floor(sampleRate / 1100);
+  const maxLag = Math.min(Math.floor(len / 2), Math.floor(sampleRate / 70));
+  if (maxLag <= minLag) return null;
+
+  let bestOffset = -1;
+  let bestCorr = 0;
+  let lastCorr = 1;
+  let foundGood = false;
+
+  for (let offset = minLag; offset < maxLag; offset++) {
+    let corr = 0;
+    let norm = 0;
+    for (let i = 0; i < len - offset; i++) {
+      corr += trimmed[i] * trimmed[i + offset];
+      norm += trimmed[i] * trimmed[i] + trimmed[i + offset] * trimmed[i + offset];
+    }
+    corr = norm > 0 ? (2 * corr) / norm : 0;
+
+    if (corr > 0.82 && corr > lastCorr) {
+      foundGood = true;
+      if (corr > bestCorr) {
+        bestCorr = corr;
+        bestOffset = offset;
+      }
+    } else if (foundGood && corr < bestCorr * 0.9) {
+      break;
+    }
+    lastCorr = corr;
+  }
+
+  if (bestOffset === -1 || bestCorr < 0.72) return null;
+  return sampleRate / bestOffset;
+}
+
+class StudioAudioEngine {
+  private ctx: AudioContext | null = null;
+  private trackNodes = new Map<string, TrackNodes>();
+  private assetBuffers = new Map<string, AudioBuffer>();
+
+  // Shared sends & master bus
+  private reverbInput: GainNode | null = null;
+  private reverbConvolver: ConvolverNode | null = null;
+  private reverbReturn: GainNode | null = null;
+  private delayInput: GainNode | null = null;
+  private delayNode: DelayNode | null = null;
+  private delayNodeR: DelayNode | null = null;
+  private delayFeedback: GainNode | null = null;
+  private delayFeedbackR: GainNode | null = null;
+  private delayCrossLtoR: GainNode | null = null;
+  private delayCrossRtoL: GainNode | null = null;
+  private delayPanL: StereoPannerNode | null = null;
+  private delayPanR: StereoPannerNode | null = null;
+  private delayFilter: BiquadFilterNode | null = null;
+  private delayFilterR: BiquadFilterNode | null = null;
+  private delayReturn: GainNode | null = null;
+
+  private masterBusIn: GainNode | null = null;
+  private masterEqLow: BiquadFilterNode | null = null;
+  private masterEqMid: BiquadFilterNode | null = null;
+  private masterEqHigh: BiquadFilterNode | null = null;
+  private masterComp: DynamicsCompressorNode | null = null;
+  private masterCompBypassGain: GainNode | null = null;
+  private masterMbSum: GainNode | null = null;
+  private masterMbEnableGain: GainNode | null = null;
+  private masterMbLowComp: DynamicsCompressorNode | null = null;
+  private masterMbMidComp: DynamicsCompressorNode | null = null;
+  private masterMbHighComp: DynamicsCompressorNode | null = null;
+  private masterWarmth: WaveShaperNode | null = null;
+  private masterMakeup: GainNode | null = null;
+  private masterLimiter: DynamicsCompressorNode | null = null;
+  private masterDspWorklet: AudioWorkletNode | null = null;
+  private masterGrDb = 0;
+  private masterOut: GainNode | null = null;
+  private monitorMixGain: GainNode | null = null;
+  private monitorMonoGain: GainNode | null = null;
+  private monitorDimGain: GainNode | null = null;
+  private monoMonitorEnabled = false;
+  private dimMonitorEnabled = false;
+  private refBuffer: AudioBuffer | null = null;
+  private refName: string | null = null;
+  private refGainNode: GainNode | null = null;
+  private refSource: AudioBufferSourceNode | null = null;
+  private refMode: 'mix' | 'ref' = 'mix';
+  private refMatchGain = 1.0;
+  private masterAnalyserL: AnalyserNode | null = null;
+  private masterAnalyserR: AnalyserNode | null = null;
+  private masterFreqAnalyser: AnalyserNode | null = null;
+  private masterDataL: Float32Array<ArrayBuffer> | null = null;
+  private masterDataR: Float32Array<ArrayBuffer> | null = null;
+  private masterFreqData: Float32Array<ArrayBuffer> | null = null;
+  private currentReverbDecay = 1.9;
+  private currentReverbSpace: ReverbSpaceId = 'plate';
+  private lastWarmthAmount = 0.12;
+
+  // Scheduler state
+  private project: Project | null = null;
+  private isPlaying = false;
+  private isRecording = false;
+  private needsInsideResync = false;
+  private schedulerTimer: number | null = null;
+  private currentBeat = 0;
+  private lastScheduledBeat = -0.001;
+  private lastTickContextTime = 0;
+  private scheduledAudioSources = new Set<AudioBufferSourceNode>();
+  private previewSource: AudioBufferSourceNode | null = null;
+  private liveVoices = new Map<string, ActiveLiveVoice>();
+  private beatListeners = new Set<(beat: number) => void>();
+
+  // Microphone, real-time AudioWorklet AutoPitch/Gate & pitch detection
+  private micStream: MediaStream | null = null;
+  private micSource: MediaStreamAudioSourceNode | null = null;
+  private micWorklet: AudioWorkletNode | null = null;
+  private micRecordDest: MediaStreamAudioDestinationNode | null = null;
+  private pcmRecorder: PcmCaptureSession | null = null;
+  private micAnalyser: AnalyserNode | null = null;
+  private micMonitorGain: GainNode | null = null;
+  private micData: Float32Array<ArrayBuffer> | null = null;
+  private mediaRecorder: MediaRecorder | null = null;
+  private recordedChunks: Blob[] = [];
+  private monitorEnabled = false;
+  private liveAutoPitchEnabled = true;
+  private liveGateOpen = true;
+  private micActive = false;
+  private micTargetTrackId: string | null = null;
+  private recordDryLossless = true;
+  private micLatencyOffsetMs = (() => {
+    try {
+      const saved = window.localStorage.getItem('stemline.micLatencyMs.v1');
+      const parsed = saved ? Number(saved) : 0;
+      return Number.isFinite(parsed) ? Math.max(0, Math.min(250, parsed)) : 0;
+    } catch {
+      return 0;
+    }
+  })();
+  private phaseCorrSmooth = 1.0;
+  private selectedInputDeviceId = '';
+  private selectedOutputDeviceId = '';
+
+  // Metering cache
+  private trackPeaks: Record<string, number> = {};
+  private lufsWindow: number[] = [];
+
+  public async ensureContext(): Promise<AudioContext> {
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      this.ctx = new AudioCtx({ latencyHint: 'interactive' });
+      this.setupMasterGraph(this.ctx);
+    }
+    if (this.ctx.state === 'suspended') {
+      await this.ctx.resume();
+    }
+    await ensureVocalWorkletModule(this.ctx);
+    this.ensureTrackGatesAttached();
+    if (this.project) {
+      this.syncProject(this.project);
+    }
+    return this.ctx;
+  }
+
+  private ensureTrackGatesAttached(): void {
+    if (!this.ctx) return;
+    for (const nodes of this.trackNodes.values()) {
+      if (nodes.trackGate) continue;
+      const gateNode = createTrackGateWorkletNodeSync(this.ctx);
+      if (!gateNode) return;
+      try {
+        nodes.hpFilter.disconnect(nodes.eqLow);
+        nodes.hpFilter.connect(gateNode).connect(nodes.eqLow);
+        nodes.trackGate = gateNode;
+      } catch {
+        // Ignore if graph already modified
+      }
+    }
+  }
+
+  private setupMasterGraph(ctx: AudioContext): void {
+    this.masterBusIn = ctx.createGain();
+    this.masterEqLow = ctx.createBiquadFilter();
+    this.masterEqLow.type = 'lowshelf';
+    this.masterEqLow.frequency.value = 120;
+
+    this.masterEqMid = ctx.createBiquadFilter();
+    this.masterEqMid.type = 'peaking';
+    this.masterEqMid.frequency.value = 1200;
+    this.masterEqMid.Q.value = 0.85;
+
+    this.masterEqHigh = ctx.createBiquadFilter();
+    this.masterEqHigh.type = 'highshelf';
+    this.masterEqHigh.frequency.value = 8000;
+
+    this.masterComp = ctx.createDynamicsCompressor();
+    this.masterComp.knee.value = 12;
+    this.masterCompBypassGain = ctx.createGain();
+    this.masterCompBypassGain.gain.value = 1;
+
+    // True 24 dB/oct Linkwitz-Riley (LR4) 3-Band Crossover (Low < 200Hz | Mid 200-3200Hz | High > 3200Hz)
+    // Cascading two Q=0.7071 Butterworth stages yields flat 0.0 dB phase-coherent summation across crossovers.
+    const makeBiquad = (type: BiquadFilterType, freq: number) => {
+      const f = ctx.createBiquadFilter();
+      f.type = type;
+      f.frequency.value = freq;
+      f.Q.value = Math.SQRT1_2;
+      return f;
+    };
+
+    const mbLow1 = makeBiquad('lowpass', 200);
+    const mbLow2 = makeBiquad('lowpass', 200);
+
+    const mbMidHp1 = makeBiquad('highpass', 200);
+    const mbMidHp2 = makeBiquad('highpass', 200);
+    const mbMidLp1 = makeBiquad('lowpass', 3200);
+    const mbMidLp2 = makeBiquad('lowpass', 3200);
+
+    const mbHigh1 = makeBiquad('highpass', 3200);
+    const mbHigh2 = makeBiquad('highpass', 3200);
+
+    this.masterMbLowComp = ctx.createDynamicsCompressor();
+    this.masterMbLowComp.knee.value = 10;
+    this.masterMbLowComp.threshold.value = -18;
+    this.masterMbLowComp.ratio.value = 3.0;
+    this.masterMbLowComp.attack.value = 0.025;
+    this.masterMbLowComp.release.value = 0.16;
+
+    this.masterMbMidComp = ctx.createDynamicsCompressor();
+    this.masterMbMidComp.knee.value = 10;
+    this.masterMbMidComp.threshold.value = -16;
+    this.masterMbMidComp.ratio.value = 2.4;
+    this.masterMbMidComp.attack.value = 0.014;
+    this.masterMbMidComp.release.value = 0.12;
+
+    this.masterMbHighComp = ctx.createDynamicsCompressor();
+    this.masterMbHighComp.knee.value = 8;
+    this.masterMbHighComp.threshold.value = -18;
+    this.masterMbHighComp.ratio.value = 2.8;
+    this.masterMbHighComp.attack.value = 0.008;
+    this.masterMbHighComp.release.value = 0.09;
+
+    this.masterMbSum = ctx.createGain();
+    this.masterMbEnableGain = ctx.createGain();
+    this.masterMbEnableGain.gain.value = 0;
+
+    this.masterWarmth = ctx.createWaveShaper();
+    this.masterWarmth.curve = createSaturationCurve(0.12);
+    this.masterWarmth.oversample = '4x';
+
+    this.masterMakeup = ctx.createGain();
+
+    this.masterLimiter = ctx.createDynamicsCompressor();
+    this.masterLimiter.knee.value = 0;
+    this.masterLimiter.ratio.value = 20;
+    this.masterLimiter.attack.value = 0.002;
+    this.masterLimiter.release.value = 0.08;
+    this.masterLimiter.threshold.value = -1.0;
+
+    this.masterOut = ctx.createGain();
+
+    const splitter = ctx.createChannelSplitter(2);
+    this.masterAnalyserL = ctx.createAnalyser();
+    this.masterAnalyserL.fftSize = 1024;
+    this.masterAnalyserR = ctx.createAnalyser();
+    this.masterAnalyserR.fftSize = 1024;
+    this.masterFreqAnalyser = ctx.createAnalyser();
+    this.masterFreqAnalyser.fftSize = 512;
+    this.masterFreqAnalyser.smoothingTimeConstant = 0.78;
+
+    this.masterDataL = new Float32Array(new ArrayBuffer(this.masterAnalyserL.fftSize * 4));
+    this.masterDataR = new Float32Array(new ArrayBuffer(this.masterAnalyserR.fftSize * 4));
+    this.masterFreqData = new Float32Array(new ArrayBuffer(this.masterFreqAnalyser.frequencyBinCount * 4));
+
+    // Reverb bus with mud-free return EQ (220Hz HPF + 7.8kHz silk LPF)
+    this.reverbInput = ctx.createGain();
+    this.reverbConvolver = ctx.createConvolver();
+    this.reverbConvolver.buffer = createStudioReverbIR(ctx, 1.9, 'plate');
+    const revHp = ctx.createBiquadFilter();
+    revHp.type = 'highpass';
+    revHp.frequency.value = 220;
+    revHp.Q.value = 0.7;
+    const revLp = ctx.createBiquadFilter();
+    revLp.type = 'lowpass';
+    revLp.frequency.value = 7800;
+    revLp.Q.value = 0.65;
+    this.reverbReturn = ctx.createGain();
+    this.reverbReturn.gain.value = 0.5;
+    this.reverbInput
+      .connect(this.reverbConvolver)
+      .connect(revHp)
+      .connect(revLp)
+      .connect(this.reverbReturn)
+      .connect(this.masterBusIn);
+
+    // Stereo BPM-Synced Ping-Pong / Mono Delay Bus
+    this.delayInput = ctx.createGain();
+    this.delayNode = ctx.createDelay(2.0);
+    this.delayNode.delayTime.value = 0.25;
+    this.delayNodeR = ctx.createDelay(2.0);
+    this.delayNodeR.delayTime.value = 0.25;
+
+    this.delayFilter = ctx.createBiquadFilter();
+    this.delayFilter.type = 'lowpass';
+    this.delayFilter.frequency.value = 3800;
+    this.delayFilterR = ctx.createBiquadFilter();
+    this.delayFilterR.type = 'lowpass';
+    this.delayFilterR.frequency.value = 3400;
+
+    this.delayFeedback = ctx.createGain();
+    this.delayFeedback.gain.value = 0.0;
+    this.delayFeedbackR = ctx.createGain();
+    this.delayFeedbackR.gain.value = 0.0;
+    this.delayCrossLtoR = ctx.createGain();
+    this.delayCrossLtoR.gain.value = 0.28;
+    this.delayCrossRtoL = ctx.createGain();
+    this.delayCrossRtoL.gain.value = 0.28;
+
+    this.delayPanL = ctx.createStereoPanner();
+    this.delayPanL.pan.value = -0.68;
+    this.delayPanR = ctx.createStereoPanner();
+    this.delayPanR.pan.value = 0.68;
+
+    this.delayReturn = ctx.createGain();
+    this.delayReturn.gain.value = 0.45;
+
+    this.delayInput.connect(this.delayNode);
+    this.delayNode.connect(this.delayFilter);
+    this.delayNodeR.connect(this.delayFilterR);
+
+    // Mono self-feedback (active when ping-pong off)
+    this.delayFilter.connect(this.delayFeedback).connect(this.delayNode);
+    this.delayFilterR.connect(this.delayFeedbackR).connect(this.delayNodeR);
+    // Ping-pong cross-feedback (active when ping-pong on)
+    this.delayFilter.connect(this.delayCrossLtoR).connect(this.delayNodeR);
+    this.delayFilterR.connect(this.delayCrossRtoL).connect(this.delayNode);
+
+    this.delayFilter.connect(this.delayPanL).connect(this.delayReturn);
+    this.delayFilterR.connect(this.delayPanR).connect(this.delayReturn);
+    this.delayReturn.connect(this.masterBusIn);
+
+    // Master chain wiring (supports instant toggle between single glue comp & 3-band multiband comp)
+    this.masterBusIn
+      .connect(this.masterEqLow)
+      .connect(this.masterEqMid)
+      .connect(this.masterEqHigh);
+
+    // Single-band path
+    this.masterEqHigh.connect(this.masterComp).connect(this.masterCompBypassGain).connect(this.masterWarmth);
+
+    // 3-band LR4 multiband parallel path (flat phase-coherent summation)
+    this.masterEqHigh.connect(mbLow1).connect(mbLow2).connect(this.masterMbLowComp).connect(this.masterMbSum);
+    this.masterEqHigh.connect(mbMidHp1).connect(mbMidHp2).connect(mbMidLp1).connect(mbMidLp2).connect(this.masterMbMidComp).connect(this.masterMbSum);
+    this.masterEqHigh.connect(mbHigh1).connect(mbHigh2).connect(this.masterMbHighComp).connect(this.masterMbSum);
+    this.masterMbSum.connect(this.masterMbEnableGain).connect(this.masterWarmth);
+
+    this.masterWarmth
+      .connect(this.masterMakeup)
+      .connect(this.masterLimiter)
+      .connect(this.masterOut);
+
+    // Upgrade master finalizer asynchronously to AudioWorklet Mid/Side imager + 5ms lookahead brickwall limiter
+    void createMasterDspWorkletNode(ctx, (grDb) => {
+      this.masterGrDb = grDb;
+    }).then((node) => {
+      if (!node || !this.masterMakeup || !this.masterLimiter || !this.masterOut) return;
+      this.masterDspWorklet = node;
+      try {
+        this.masterMakeup.disconnect(this.masterLimiter);
+        this.masterLimiter.disconnect(this.masterOut);
+      } catch {
+        // Ignore if already disconnected
+      }
+      this.masterMakeup.connect(node).connect(this.masterOut);
+      if (this.project) {
+        this.applyMasterSettings(this.project.master, this.project.bpm);
+      }
+    });
+
+    // Control-room monitor bus (MONO sum check, DIM -12dB, Reference Track A/B)
+    // Meters stay tapped pre-monitor on masterOut so LUFS/Peak/Phase readouts reflect true stereo export.
+    this.monitorMixGain = ctx.createGain();
+    this.monitorMixGain.gain.value = 1;
+
+    this.monitorMonoGain = ctx.createGain();
+    this.monitorMonoGain.gain.value = 0;
+
+    // True L+R mono sum network
+    const monoSplit = ctx.createChannelSplitter(2);
+    const monoSumL = ctx.createGain();
+    const monoSumR = ctx.createGain();
+    monoSumL.gain.value = 0.5;
+    monoSumR.gain.value = 0.5;
+    const monoMerge = ctx.createChannelMerger(2);
+    this.masterOut.connect(monoSplit);
+    monoSplit.connect(monoSumL, 0);
+    monoSplit.connect(monoSumR, 1);
+    monoSumL.connect(monoMerge, 0, 0);
+    monoSumR.connect(monoMerge, 0, 0);
+    monoSumL.connect(monoMerge, 0, 1);
+    monoSumR.connect(monoMerge, 0, 1);
+    monoMerge.connect(this.monitorMonoGain);
+
+    this.monitorDimGain = ctx.createGain();
+    this.monitorDimGain.gain.value = 1;
+
+    this.refGainNode = ctx.createGain();
+    this.refGainNode.gain.value = 0;
+
+    this.masterOut.connect(this.monitorMixGain);
+    this.monitorMixGain.connect(this.monitorDimGain);
+    this.monitorMonoGain.connect(this.monitorDimGain);
+    this.refGainNode.connect(this.monitorDimGain);
+    this.monitorDimGain.connect(ctx.destination);
+
+    this.masterOut.connect(splitter);
+    this.masterOut.connect(this.masterFreqAnalyser);
+    splitter.connect(this.masterAnalyserL, 0);
+    splitter.connect(this.masterAnalyserR, 1);
+  }
+
+  private syncMonitorRouting(): void {
+    if (!this.ctx || !this.monitorMixGain || !this.monitorMonoGain || !this.monitorDimGain || !this.refGainNode) return;
+    const now = this.ctx.currentTime;
+    const listeningRef = this.refMode === 'ref' && Boolean(this.refBuffer);
+    const mixStereoTarget = listeningRef ? 0 : this.monoMonitorEnabled ? 0 : 1;
+    const mixMonoTarget = listeningRef ? 0 : this.monoMonitorEnabled ? 1 : 0;
+    const refTarget = listeningRef ? this.refMatchGain : 0;
+    const dimTarget = this.dimMonitorEnabled ? 0.251 : 1.0; // -12 dB
+
+    this.monitorMixGain.gain.setTargetAtTime(mixStereoTarget, now, 0.015);
+    this.monitorMonoGain.gain.setTargetAtTime(mixMonoTarget, now, 0.015);
+    this.refGainNode.gain.setTargetAtTime(refTarget, now, 0.015);
+    this.monitorDimGain.gain.setTargetAtTime(dimTarget, now, 0.015);
+  }
+
+  public setMonoMonitor(enabled: boolean): void {
+    this.monoMonitorEnabled = enabled;
+    this.syncMonitorRouting();
+  }
+
+  public isMonoMonitor(): boolean {
+    return this.monoMonitorEnabled;
+  }
+
+  public setDimMonitor(enabled: boolean): void {
+    this.dimMonitorEnabled = enabled;
+    this.syncMonitorRouting();
+  }
+
+  public isDimMonitor(): boolean {
+    return this.dimMonitorEnabled;
+  }
+
+  public setMonitorMode(mode: 'mix' | 'ref'): void {
+    this.refMode = mode === 'ref' && this.refBuffer ? 'ref' : 'mix';
+    this.syncMonitorRouting();
+  }
+
+  public getMonitorMode(): 'mix' | 'ref' {
+    return this.refMode;
+  }
+
+  public getReferenceInfo(): { name: string; duration: number } | null {
+    if (!this.refBuffer || !this.refName) return null;
+    return { name: this.refName, duration: this.refBuffer.duration };
+  }
+
+  public async loadReferenceFile(file: File): Promise<{ name: string; duration: number }> {
+    const ctx = await this.ensureContext();
+    const arr = await file.arrayBuffer();
+    const buf = await ctx.decodeAudioData(arr.slice(0));
+    this.stopReferenceSource();
+    this.refBuffer = buf;
+    this.refName = file.name.replace(/\.[^.]+$/, '');
+
+    // Compute quick RMS loudness match target (~ -14 dBFS RMS so A/B flip is fair)
+    const ch0 = buf.getChannelData(0);
+    let sumSq = 0;
+    const step = Math.max(1, Math.floor(ch0.length / 200000));
+    let count = 0;
+    for (let i = 0; i < ch0.length; i += step) {
+      sumSq += ch0[i] * ch0[i];
+      count++;
+    }
+    const rms = Math.sqrt(sumSq / Math.max(1, count));
+    const targetRms = 0.2; // ~ -14 dBFS
+    this.refMatchGain = rms > 0.005 ? Math.max(0.25, Math.min(1.4, targetRms / rms)) : 1.0;
+
+    if (this.isPlaying) {
+      this.startReferenceSource();
+    }
+    this.syncMonitorRouting();
+    return { name: this.refName, duration: buf.duration };
+  }
+
+  public clearReferenceTrack(): void {
+    this.stopReferenceSource();
+    this.refBuffer = null;
+    this.refName = null;
+    this.refMode = 'mix';
+    this.syncMonitorRouting();
+  }
+
+  private startReferenceSource(): void {
+    if (!this.ctx || !this.refBuffer || !this.refGainNode || !this.project) return;
+    this.stopReferenceSource();
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.refBuffer;
+    src.loop = true;
+    const offsetSec = beatsToSeconds(this.currentBeat, this.project.bpm) % Math.max(0.1, this.refBuffer.duration);
+    src.connect(this.refGainNode);
+    src.start(this.ctx.currentTime, offsetSec);
+    this.refSource = src;
+  }
+
+  private stopReferenceSource(): void {
+    if (this.refSource) {
+      try {
+        this.refSource.stop();
+        this.refSource.disconnect();
+      } catch {
+        // ignore
+      }
+      this.refSource = null;
+    }
+  }
+
+  private getOrCreateTrackNodes(track: Track): TrackNodes | null {
+    if (!this.ctx || !this.masterBusIn || !this.reverbInput || !this.delayInput) return null;
+    const existing = this.trackNodes.get(track.id);
+    if (existing) return existing;
+
+    const ctx = this.ctx;
+    const input = ctx.createGain();
+    const hpFilter = ctx.createBiquadFilter();
+    hpFilter.type = 'highpass';
+    hpFilter.Q.value = 0.7;
+
+    const trackGate = createTrackGateWorkletNodeSync(ctx);
+
+    const eqLow = ctx.createBiquadFilter();
+    eqLow.type = 'lowshelf';
+    eqLow.frequency.value = 180;
+
+    const eqMid = ctx.createBiquadFilter();
+    eqMid.type = 'peaking';
+    eqMid.Q.value = 1.1;
+
+    const eqHigh = ctx.createBiquadFilter();
+    eqHigh.type = 'highshelf';
+    eqHigh.frequency.value = 6000;
+
+    const deEss = ctx.createBiquadFilter();
+    deEss.type = 'peaking';
+    deEss.Q.value = 3.2;
+
+    const drive = ctx.createWaveShaper();
+    drive.curve = createSaturationCurve(0);
+    drive.oversample = '2x';
+
+    const lofiFilter = ctx.createBiquadFilter();
+    lofiFilter.type = 'lowpass';
+    lofiFilter.frequency.value = 20000;
+    lofiFilter.Q.value = 0.8;
+
+    const comp = ctx.createDynamicsCompressor();
+    comp.knee.value = 8;
+
+    const compTrim = ctx.createGain();
+    compTrim.gain.value = 1;
+
+    // True stereo post-compressor chorus/doubler:
+    // High-passed at 240 Hz + slow quadrature LFO (±0.95 ms @ 0.36 Hz) keeps center fundamental phase-locked & solid
+    const chorusHp = ctx.createBiquadFilter();
+    chorusHp.type = 'highpass';
+    chorusHp.frequency.value = 240;
+    chorusHp.Q.value = 0.7;
+
+    const chorusDelayL = ctx.createDelay(0.1);
+    chorusDelayL.delayTime.value = 0.013;
+    const chorusDelayR = ctx.createDelay(0.1);
+    chorusDelayR.delayTime.value = 0.021;
+
+    const chorusPanL = ctx.createStereoPanner();
+    chorusPanL.pan.value = -0.72;
+    const chorusPanR = ctx.createStereoPanner();
+    chorusPanR.pan.value = 0.72;
+
+    const chorusWet = ctx.createGain();
+    chorusWet.gain.value = 0;
+
+    const chorusLfo = ctx.createOscillator();
+    const chorusDepthL = ctx.createGain();
+    const chorusDepthR = ctx.createGain();
+    chorusLfo.type = 'sine';
+    chorusLfo.frequency.value = 0.36;
+    chorusDepthL.gain.value = 0.00095;
+    chorusDepthR.gain.value = -0.00095; // Inverted L/R modulation widens stereo without mono comb-sweep
+    chorusLfo.connect(chorusDepthL).connect(chorusDelayL.delayTime);
+    chorusLfo.connect(chorusDepthR).connect(chorusDelayR.delayTime);
+    chorusLfo.start();
+
+    const sidechainGain = ctx.createGain();
+    sidechainGain.gain.value = 1;
+
+    const pan = ctx.createStereoPanner();
+    const fader = ctx.createGain();
+    const reverbSend = ctx.createGain();
+    const delaySend = ctx.createGain();
+
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 512;
+    const dataArray = new Float32Array(new ArrayBuffer(analyser.fftSize * 4));
+
+    if (trackGate) {
+      input
+        .connect(hpFilter)
+        .connect(trackGate)
+        .connect(eqLow)
+        .connect(eqMid)
+        .connect(eqHigh)
+        .connect(deEss)
+        .connect(drive)
+        .connect(lofiFilter)
+        .connect(comp)
+        .connect(compTrim);
+    } else {
+      input
+        .connect(hpFilter)
+        .connect(eqLow)
+        .connect(eqMid)
+        .connect(eqHigh)
+        .connect(deEss)
+        .connect(drive)
+        .connect(lofiFilter)
+        .connect(comp)
+        .connect(compTrim);
+    }
+
+    const fxChainIn = ctx.createGain();
+    const fxChainOut = ctx.createGain();
+    fxChainIn.connect(fxChainOut);
+
+    // Center direct vocal -> modular 42-FX DSP chain -> sidechain -> pan -> fader
+    compTrim.connect(fxChainIn);
+    fxChainOut.connect(sidechainGain).connect(pan).connect(fader);
+
+    // Parallel post-comp stereo chorus/doubler -> fxChainIn
+    compTrim.connect(chorusHp);
+    chorusHp.connect(chorusDelayL).connect(chorusPanL).connect(chorusWet);
+    chorusHp.connect(chorusDelayR).connect(chorusPanR).connect(chorusWet);
+    chorusWet.connect(fxChainIn);
+
+    fader.connect(analyser);
+    fader.connect(this.masterBusIn);
+    fader.connect(reverbSend).connect(this.reverbInput);
+    fader.connect(delaySend).connect(this.delayInput);
+
+    const nodes: TrackNodes = {
+      input,
+      hpFilter,
+      trackGate,
+      eqLow,
+      eqMid,
+      eqHigh,
+      deEss,
+      drive,
+      lofiFilter,
+      comp,
+      compTrim,
+      chorusHp,
+      chorusDelayL,
+      chorusDelayR,
+      chorusPanL,
+      chorusPanR,
+      chorusWet,
+      chorusLfo,
+      fxChainIn,
+      fxChainOut,
+      fxChainHandle: null,
+      fxChainSig: 'BYPASSED',
+      sidechainGain,
+      pan,
+      fader,
+      reverbSend,
+      delaySend,
+      analyser,
+      dataArray,
+      lastDriveAmount: 0,
+    };
+    this.trackNodes.set(track.id, nodes);
+    return nodes;
+  }
+
+  public syncProject(project: Project): void {
+    this.project = project;
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const anySolo = project.tracks.some((t) => t.solo);
+
+    // Clean up deleted tracks
+    const validIds = new Set(project.tracks.map((t) => t.id));
+    for (const [id, nodes] of this.trackNodes.entries()) {
+      if (!validIds.has(id)) {
+        try {
+          nodes.chorusLfo.stop();
+          nodes.fxChainHandle?.dispose();
+          nodes.trackGate?.disconnect();
+          nodes.fader.disconnect();
+        } catch {
+          // ignore cleanup errors
+        }
+        this.trackNodes.delete(id);
+      }
+    }
+
+    for (const track of project.tracks) {
+      const nodes = this.getOrCreateTrackNodes(track);
+      if (!nodes) continue;
+
+      const allOff = Boolean(track.fxAllBypassed);
+      const gateOff = allOff || Boolean(track.fxBypass?.gate);
+      const eqOff = allOff || Boolean(track.fxBypass?.eq);
+      const compOff = allOff || Boolean(track.fxBypass?.comp);
+      const colorOff = allOff || Boolean(track.fxBypass?.color);
+      const spaceOff = allOff || Boolean(track.fxBypass?.space);
+
+      nodes.hpFilter.frequency.setTargetAtTime(eqOff ? 20 : track.eq.highPassFreq, now, 0.02);
+
+      if (nodes.trackGate) {
+        const gp = nodes.trackGate.parameters;
+        const gateEnabled = !gateOff && Boolean(track.gate?.enabled);
+        gp.get('gateEnabled')?.setValueAtTime(gateEnabled ? 1 : 0, now);
+        gp.get('gateThresholdDb')?.setValueAtTime(track.gate?.thresholdDb ?? -46, now);
+        gp.get('gateReleaseMs')?.setValueAtTime(track.gate?.releaseMs ?? 160, now);
+      }
+
+      nodes.eqLow.gain.setTargetAtTime(eqOff ? 0 : track.eq.lowGain, now, 0.02);
+      nodes.eqMid.frequency.setTargetAtTime(track.eq.midFreq, now, 0.02);
+      nodes.eqMid.gain.setTargetAtTime(eqOff ? 0 : track.eq.midGain, now, 0.02);
+      nodes.eqHigh.gain.setTargetAtTime(eqOff ? 0 : track.eq.highGain, now, 0.02);
+
+      const fxSat = track.fx?.saturation ?? 0;
+      const vocalDrive = track.vocal?.drive ?? 0;
+      if (!colorOff && track.vocal) {
+        nodes.deEss.frequency.setTargetAtTime(track.vocal.deEssFreq, now, 0.02);
+        nodes.deEss.gain.setTargetAtTime(track.vocal.deEssGain, now, 0.02);
+      } else {
+        nodes.deEss.gain.setTargetAtTime(0, now, 0.02);
+      }
+
+      const nextDrive = colorOff ? 0 : Math.min(1, vocalDrive + fxSat);
+      if (Math.abs(nextDrive - nodes.lastDriveAmount) > 0.002) {
+        nodes.lastDriveAmount = nextDrive;
+        nodes.drive.curve = createSaturationCurve(nextDrive);
+      }
+
+      const lofi = colorOff ? 0 : track.fx?.lofiTone ?? 0;
+      const lofiFreq = lofi <= 0.01 ? 20000 : 14000 * Math.pow(0.09, lofi);
+      nodes.lofiFilter.frequency.setTargetAtTime(lofiFreq, now, 0.025);
+
+      const stereoAmount = spaceOff
+        ? 0
+        : Math.max(track.fx?.chorus ?? 0, (track.vocal?.doubler ?? 0) * 0.45);
+      nodes.chorusWet.gain.setTargetAtTime(stereoAmount * 0.4, now, 0.025);
+
+      if (!compOff && track.comp.enabled) {
+        nodes.comp.threshold.setTargetAtTime(track.comp.threshold, now, 0.02);
+        nodes.comp.ratio.setTargetAtTime(track.comp.ratio, now, 0.02);
+        nodes.comp.attack.setTargetAtTime(track.comp.attack, now, 0.02);
+        nodes.comp.release.setTargetAtTime(track.comp.release, now, 0.02);
+        // Compensate Web Audio DynamicsCompressor's excess internal static auto-makeup so quiet noise doesn't surge
+        const excessGainDb = Math.min(
+          7.5,
+          Math.max(0, -track.comp.threshold - 10) * (1 - 1 / Math.max(1.1, track.comp.ratio)) * 0.38
+        );
+        nodes.compTrim.gain.setTargetAtTime(dbToGain(-excessGainDb), now, 0.025);
+      } else {
+        nodes.comp.threshold.setTargetAtTime(0, now, 0.02);
+        nodes.comp.ratio.setTargetAtTime(1, now, 0.02);
+        nodes.compTrim.gain.setTargetAtTime(1, now, 0.025);
+      }
+
+      nodes.pan.pan.setTargetAtTime(track.pan, now, 0.02);
+      const audible = anySolo ? track.solo : !track.muted;
+      const gain = audible ? dbToGain(track.volumeDb) : 0;
+      nodes.fader.gain.setTargetAtTime(gain, now, 0.015);
+      nodes.reverbSend.gain.setTargetAtTime(spaceOff ? 0 : track.reverbSend, now, 0.02);
+      nodes.delaySend.gain.setTargetAtTime(spaceOff ? 0 : track.delaySend, now, 0.02);
+
+      // Sync modular 42-effect DSP insert chain + AutoPitch v2 vocal flavor
+      const activeAutoPitch =
+        !allOff && track.vocal?.autoPitch && track.vocal.pitchCorrectEnabled
+          ? track.vocal.autoPitch
+          : undefined;
+      const nextSig = computeFxChainSignature(
+        track.fxChain,
+        track.fxMix,
+        activeAutoPitch,
+        allOff
+      );
+      if (nextSig !== nodes.fxChainSig && this.ctx) {
+        nodes.fxChainSig = nextSig;
+        try {
+          nodes.fxChainIn.disconnect();
+        } catch {
+          // ignore
+        }
+        if (nodes.fxChainHandle) {
+          nodes.fxChainHandle.dispose();
+          nodes.fxChainHandle = null;
+        }
+        const hasChain = !allOff && ((track.fxChain?.some((s) => s.enabled)) || Boolean(activeAutoPitch));
+        if (hasChain) {
+          const built = buildFxDspChain(
+            this.ctx,
+            track.fxChain,
+            track.fxMix ?? 1,
+            activeAutoPitch
+          );
+          nodes.fxChainIn.connect(built.input);
+          built.output.connect(nodes.fxChainOut);
+          nodes.fxChainHandle = built;
+        } else {
+          nodes.fxChainIn.connect(nodes.fxChainOut);
+        }
+      }
+    }
+
+    this.applyMasterSettings(project.master, project.bpm);
+    this.syncLiveWorkletParams();
+  }
+
+  private syncLiveWorkletParams(): void {
+    if (!this.micWorklet || !this.ctx || !this.project) return;
+    const now = this.ctx.currentTime;
+
+    const targetTrack =
+      (this.micTargetTrackId
+        ? this.project.tracks.find((t) => t.id === this.micTargetTrackId)
+        : undefined) ??
+      this.project.tracks.find((t) => t.type === 'vocal');
+
+    const ap = targetTrack?.vocal?.autoPitch;
+    const activeKey: RootKey = ap?.vocalKey ?? this.project.rootKey;
+    const activeScale: ScaleType = ap?.scaleMode ?? this.project.scale;
+    updateWorkletScale(this.micWorklet, activeKey, activeScale);
+
+    const allOff = Boolean(targetTrack?.fxAllBypassed);
+    const gateOff = allOff || Boolean(targetTrack?.fxBypass?.gate);
+    const gateEnabled = !gateOff && Boolean(targetTrack?.gate?.enabled);
+    const pitchEnabled =
+      !allOff &&
+      this.liveAutoPitchEnabled &&
+      Boolean(targetTrack?.vocal?.pitchCorrectEnabled);
+
+    const retuneSpeed = ap ? ap.retuneSpeed : (targetTrack?.vocal?.retuneSpeed ?? 0.3);
+    const effectiveMix = ap
+      ? Math.max(0, Math.min(1, ap.wetDry * ap.strength))
+      : (targetTrack?.vocal?.pitchMix ?? 0.85);
+
+    const params = this.micWorklet.parameters;
+    params.get('gateEnabled')?.setValueAtTime(gateEnabled ? 1 : 0, now);
+    params.get('gateThresholdDb')?.setValueAtTime(targetTrack?.gate?.thresholdDb ?? -46, now);
+    params.get('gateReleaseMs')?.setValueAtTime(targetTrack?.gate?.releaseMs ?? 160, now);
+    params.get('pitchEnabled')?.setValueAtTime(pitchEnabled ? 1 : 0, now);
+    params.get('retuneSpeed')?.setValueAtTime(retuneSpeed, now);
+    params.get('pitchMix')?.setValueAtTime(effectiveMix, now);
+  }
+
+  private applyMasterSettings(master: MasterSettings, bpm: number): void {
+    if (!this.ctx || !this.masterBusIn || !this.masterEqLow || !this.masterEqMid || !this.masterEqHigh || !this.masterComp || !this.masterWarmth || !this.masterMakeup || !this.masterLimiter || !this.masterOut) {
+      return;
+    }
+    const now = this.ctx.currentTime;
+    const bypassed = master.bypassMasterFx;
+    const intensity = bypassed ? 0 : Math.max(0, Math.min(1, master.intensity ?? 1));
+    const useMb = !bypassed && Boolean(master.multibandEnabled);
+
+    this.masterBusIn.gain.setTargetAtTime(bypassed ? 1 : dbToGain(master.inputGainDb ?? 0), now, 0.025);
+
+    this.masterEqLow.gain.setTargetAtTime(bypassed ? 0 : master.eqLowGain * intensity, now, 0.025);
+    this.masterEqMid.frequency.setTargetAtTime(master.eqMidFreq, now, 0.025);
+    this.masterEqMid.gain.setTargetAtTime(bypassed ? 0 : master.eqMidGain * intensity, now, 0.025);
+    this.masterEqHigh.gain.setTargetAtTime(bypassed ? 0 : master.eqHighGain * intensity, now, 0.025);
+
+    const effRatio = 1 + (master.compRatio - 1) * intensity;
+    this.masterComp.threshold.setTargetAtTime(bypassed ? 0 : master.compThreshold, now, 0.025);
+    this.masterComp.ratio.setTargetAtTime(bypassed ? 1 : effRatio, now, 0.025);
+    this.masterComp.attack.setTargetAtTime(master.compAttack / 1000, now, 0.025);
+    this.masterComp.release.setTargetAtTime(master.compRelease / 1000, now, 0.025);
+
+    // Crossfade cleanly between single-band glue comp & 3-band multiband mastering
+    this.masterCompBypassGain?.gain.setTargetAtTime(useMb ? 0 : 1, now, 0.025);
+    this.masterMbEnableGain?.gain.setTargetAtTime(useMb ? 1 : 0, now, 0.025);
+    if (this.masterMbLowComp && this.masterMbMidComp && this.masterMbHighComp) {
+      this.masterMbLowComp.threshold.setTargetAtTime(master.compThreshold - 2, now, 0.025);
+      this.masterMbLowComp.ratio.setTargetAtTime(Math.max(1.2, 1 + (master.compRatio + 0.8 - 1) * intensity), now, 0.025);
+      this.masterMbMidComp.threshold.setTargetAtTime(master.compThreshold, now, 0.025);
+      this.masterMbMidComp.ratio.setTargetAtTime(Math.max(1.1, effRatio), now, 0.025);
+      this.masterMbHighComp.threshold.setTargetAtTime(master.compThreshold - 1, now, 0.025);
+      this.masterMbHighComp.ratio.setTargetAtTime(Math.max(1.2, 1 + (master.compRatio + 0.4 - 1) * intensity), now, 0.025);
+    }
+
+    const nextWarmth = bypassed ? 0 : master.warmth * intensity;
+    if (Math.abs(nextWarmth - this.lastWarmthAmount) > 0.002) {
+      this.lastWarmthAmount = nextWarmth;
+      this.masterWarmth.curve = createSaturationCurve(nextWarmth);
+    }
+    this.masterMakeup.gain.setTargetAtTime(bypassed ? 1 : dbToGain(master.makeupGain * intensity), now, 0.025);
+    this.masterLimiter.threshold.setTargetAtTime(bypassed ? -0.1 : master.limiterCeiling, now, 0.025);
+
+    if (this.masterDspWorklet) {
+      const p = this.masterDspWorklet.parameters;
+      const effWidth = 1.0 + (master.stereoWidth - 1.0) * intensity;
+      p.get('stereoWidth')?.setTargetAtTime(bypassed ? 1.0 : effWidth, now, 0.025);
+      p.get('subMono')?.setValueAtTime(!bypassed && master.subMonoEnabled !== false ? 1 : 0, now);
+      p.get('ceilingDb')?.setTargetAtTime(bypassed ? -0.1 : master.limiterCeiling, now, 0.015);
+      p.get('limiterBypass')?.setValueAtTime(bypassed ? 1 : 0, now);
+    }
+
+    this.masterOut.gain.setTargetAtTime(dbToGain(master.volumeDb), now, 0.02);
+
+    if (this.delayNode && this.delayNodeR && this.delayFeedback && this.delayFeedbackR && this.delayCrossLtoR && this.delayCrossRtoL && this.delayPanL && this.delayPanR) {
+      const delaySec = Math.max(0.05, Math.min(1.9, beatsToSeconds(master.delayTimeBeats, bpm)));
+      const pingPong = master.delayPingPong !== false;
+      this.delayNode.delayTime.setTargetAtTime(delaySec, now, 0.04);
+      this.delayNodeR.delayTime.setTargetAtTime(delaySec, now, 0.04);
+      this.delayFeedback.gain.setTargetAtTime(pingPong ? 0 : master.delayFeedback, now, 0.03);
+      this.delayFeedbackR.gain.setTargetAtTime(0, now, 0.03);
+      this.delayCrossLtoR.gain.setTargetAtTime(pingPong ? master.delayFeedback : 0, now, 0.03);
+      this.delayCrossRtoL.gain.setTargetAtTime(pingPong ? master.delayFeedback : 0, now, 0.03);
+      this.delayPanL.pan.setTargetAtTime(pingPong ? -0.72 : 0, now, 0.03);
+      this.delayPanR.pan.setTargetAtTime(pingPong ? 0.72 : 0, now, 0.03);
+    }
+
+    const desiredSpace: ReverbSpaceId = master.reverbSpace ?? 'plate';
+    if (
+      this.reverbConvolver &&
+      (Math.abs(this.currentReverbDecay - master.reverbDecay) > 0.15 ||
+        this.currentReverbSpace !== desiredSpace)
+    ) {
+      this.currentReverbDecay = master.reverbDecay;
+      this.currentReverbSpace = desiredSpace;
+      this.reverbConvolver.buffer = createStudioReverbIR(this.ctx, master.reverbDecay, desiredSpace);
+    }
+  }
+
+  public setAssetBuffer(assetId: string, buffer: AudioBuffer): void {
+    this.assetBuffers.set(assetId, buffer);
+  }
+
+  public getAssetBuffer(assetId: string): AudioBuffer | undefined {
+    return this.assetBuffers.get(assetId);
+  }
+
+  public getAllAssetBuffers(): Map<string, AudioBuffer> {
+    return this.assetBuffers;
+  }
+
+  public async decodeBlob(blob: Blob): Promise<AudioBuffer> {
+    const ctx = await this.ensureContext();
+    const arrayBuffer = await blob.arrayBuffer();
+    return ctx.decodeAudioData(arrayBuffer.slice(0));
+  }
+
+  public onBeatChange(listener: (beat: number) => void): () => void {
+    this.beatListeners.add(listener);
+    return () => this.beatListeners.delete(listener);
+  }
+
+  public getCurrentBeat(): number {
+    if (this.isPlaying && this.ctx && this.project) {
+      const elapsedSec = Math.max(0, this.ctx.currentTime - this.lastTickContextTime);
+      const liveBeat = this.currentBeat + secondsToBeats(elapsedSec, this.project.bpm);
+      if (!this.isRecording && this.project.loopEnabled) {
+        const span = Math.max(1, this.project.loopEndBeat - this.project.loopStartBeat);
+        if (liveBeat >= this.project.loopEndBeat) {
+          return this.project.loopStartBeat + ((liveBeat - this.project.loopEndBeat) % span);
+        }
+      }
+      return liveBeat;
+    }
+    return this.currentBeat;
+  }
+
+  public getIsPlaying(): boolean {
+    return this.isPlaying;
+  }
+
+  public seekToBeat(beat: number): void {
+    this.currentBeat = Math.max(0, beat);
+    this.lastScheduledBeat = this.currentBeat - 0.001;
+    this.needsInsideResync = true;
+    this.stopScheduledAudioSources();
+    if (this.ctx) {
+      this.lastTickContextTime = this.ctx.currentTime;
+    }
+    this.beatListeners.forEach((fn) => fn(this.currentBeat));
+  }
+
+  private stopScheduledAudioSources(): void {
+    this.scheduledAudioSources.forEach((src) => {
+      try {
+        src.stop();
+        src.disconnect();
+      } catch {
+        // already stopped
+      }
+    });
+    this.scheduledAudioSources.clear();
+  }
+
+  public async play(fromBeat?: number): Promise<void> {
+    const ctx = await this.ensureContext();
+    if (!this.project) return;
+    if (typeof fromBeat === 'number') {
+      this.currentBeat = Math.max(0, fromBeat);
+    } else if (!this.isRecording) {
+      const contentEnd = computeEffectiveTotalBeats(this.project);
+      const useLoop =
+        this.project.loopEnabled && this.project.loopEndBeat > this.project.loopStartBeat;
+      if (!useLoop && this.currentBeat >= contentEnd - 0.01) {
+        this.currentBeat = 0;
+      }
+    }
+    this.isPlaying = true;
+    this.needsInsideResync = true;
+    this.lastScheduledBeat = this.currentBeat - 0.001;
+    this.lastTickContextTime = ctx.currentTime;
+
+    if (this.schedulerTimer !== null) {
+      window.clearInterval(this.schedulerTimer);
+    }
+    this.runSchedulerTick();
+    this.schedulerTimer = window.setInterval(() => this.runSchedulerTick(), 25);
+    if (this.refBuffer) {
+      this.startReferenceSource();
+    }
+  }
+
+  public pause(): void {
+    if (this.isPlaying && this.ctx && this.project) {
+      const elapsedSec = Math.max(0, this.ctx.currentTime - this.lastTickContextTime);
+      this.currentBeat += secondsToBeats(elapsedSec, this.project.bpm);
+      this.lastTickContextTime = this.ctx.currentTime;
+    }
+    this.isPlaying = false;
+    if (this.schedulerTimer !== null) {
+      window.clearInterval(this.schedulerTimer);
+      this.schedulerTimer = null;
+    }
+    this.stopScheduledAudioSources();
+    this.stopReferenceSource();
+    this.beatListeners.forEach((fn) => fn(this.currentBeat));
+  }
+
+  public stop(): void {
+    this.pause();
+    this.seekToBeat(0);
+  }
+
+  private runSchedulerTick(): void {
+    if (!this.isPlaying || !this.ctx || !this.project) return;
+    const ctx = this.ctx;
+    const project = this.project;
+    const now = ctx.currentTime;
+    const elapsedSec = Math.max(0, now - this.lastTickContextTime);
+    this.lastTickContextTime = now;
+
+    const deltaBeats = secondsToBeats(elapsedSec, project.bpm);
+    this.currentBeat += deltaBeats;
+
+    const contentEndBeats = computeEffectiveTotalBeats(project);
+    const useLoop = !this.isRecording && project.loopEnabled && project.loopEndBeat > project.loopStartBeat;
+    const loopStart = useLoop ? project.loopStartBeat : 0;
+    const loopEnd = useLoop ? project.loopEndBeat : contentEndBeats;
+
+    if (!this.isRecording && this.currentBeat >= loopEnd) {
+      if (useLoop) {
+        this.currentBeat =
+          loopStart + ((this.currentBeat - loopEnd) % Math.max(1, loopEnd - loopStart));
+        this.lastScheduledBeat = this.currentBeat - 0.001;
+        this.needsInsideResync = true;
+        this.stopScheduledAudioSources();
+      } else {
+        // Keep expanding slightly past end if playback hasn't been stopped, or stop cleanly at end
+        this.currentBeat = loopEnd;
+        this.pause();
+        return;
+      }
+    }
+
+    const lookaheadSec = 0.12;
+    const lookaheadBeats = secondsToBeats(lookaheadSec, project.bpm);
+    const windowStart = this.lastScheduledBeat;
+    const windowEnd = this.isRecording
+      ? this.currentBeat + lookaheadBeats
+      : Math.min(this.currentBeat + lookaheadBeats, loopEnd);
+
+    if (windowEnd > windowStart || this.needsInsideResync) {
+      this.scheduleWindow(project, windowStart, Math.max(windowEnd, this.currentBeat + 0.05), now);
+      this.lastScheduledBeat = Math.max(this.lastScheduledBeat, windowEnd);
+      this.needsInsideResync = false;
+    }
+
+    this.beatListeners.forEach((fn) => fn(this.currentBeat));
+  }
+
+  private scheduleWindow(project: Project, startBeat: number, endBeat: number, nowCtxTime: number): void {
+    if (!this.ctx) return;
+    const ctx = this.ctx;
+    const bpm = project.bpm;
+    const beatsPerBar = getBeatsPerBar(project.timeSignature);
+
+    const toCtxTime = (beat: number) => nowCtxTime + Math.max(0, beatsToSeconds(beat - this.currentBeat, bpm));
+
+    // Metronome
+    if (project.metronomeEnabled && this.masterOut) {
+      const firstBeat = Math.ceil(startBeat);
+      for (let b = firstBeat; b < endBeat; b++) {
+        if (b >= startBeat && b <= endBeat) {
+          triggerMetronomeClick(ctx, this.masterOut, toCtxTime(b), b % beatsPerBar === 0);
+        }
+      }
+    }
+
+    const anySolo = project.tracks.some((t) => t.solo);
+    for (const track of project.tracks) {
+      const nodes = this.getOrCreateTrackNodes(track);
+      if (!nodes) continue;
+
+      // Apply live track volume & pan automation at current beat
+      const audible = anySolo ? track.solo : !track.muted;
+      if (audible && track.automation?.volume?.length) {
+        const autoDb = evaluateAutomation(track.automation.volume, this.currentBeat, track.volumeDb);
+        nodes.fader.gain.setTargetAtTime(dbToGain(autoDb), nowCtxTime, 0.02);
+      }
+      if (track.automation?.pan?.length) {
+        const autoPan = evaluateAutomation(track.automation.pan, this.currentBeat, track.pan);
+        nodes.pan.pan.setTargetAtTime(autoPan, nowCtxTime, 0.02);
+      }
+
+      for (const clip of track.clips) {
+        const clipStart = clip.startBeat;
+        const clipEnd = clip.startBeat + clip.durationBeats;
+        if (clipEnd <= startBeat || clipStart >= endBeat) continue;
+
+        if (clip.type === 'drum' && clip.drum) {
+          this.scheduleDrumClip(ctx, nodes.input, clip, startBeat, endBeat, bpm, toCtxTime);
+        } else if (clip.type === 'midi' && clip.midi && track.synth) {
+          this.scheduleMidiClip(ctx, nodes.input, clip, track.synth, startBeat, endBeat, bpm, toCtxTime);
+        } else if (clip.type === 'audio' && clip.audio) {
+          this.scheduleAudioClip(ctx, nodes.input, clip, startBeat, endBeat, bpm, toCtxTime);
+        }
+      }
+    }
+  }
+
+  private scheduleDrumClip(
+    ctx: AudioContext,
+    dest: AudioNode,
+    clip: Clip,
+    windowStart: number,
+    windowEnd: number,
+    _bpm: number,
+    toCtxTime: (b: number) => number
+  ): void {
+    const drum = clip.drum!;
+    const stepCount = drum.stepCount;
+    const stepLenBeats = 0.25; // 16th notes
+    const patternLenBeats = stepCount * stepLenBeats;
+
+    const relStart = Math.max(0, windowStart - clip.startBeat);
+    const relEnd = Math.min(clip.durationBeats, windowEnd - clip.startBeat);
+    if (relEnd <= relStart) return;
+
+    const firstLoop = Math.floor(relStart / patternLenBeats);
+    const lastLoop = Math.floor(relEnd / patternLenBeats);
+
+    for (let loopIdx = firstLoop; loopIdx <= lastLoop; loopIdx++) {
+      for (let step = 0; step < stepCount; step++) {
+        const swingOffset = step % 2 === 1 ? drum.swing * 0.22 : 0;
+        const localBeat = loopIdx * patternLenBeats + step * stepLenBeats + swingOffset;
+        const absBeat = clip.startBeat + localBeat;
+        if (absBeat <= windowStart || absBeat > windowEnd || localBeat >= clip.durationBeats) continue;
+
+        const when = toCtxTime(absBeat);
+        drum.rows.forEach((row, rowIdx) => {
+          if (row.muted) return;
+          const cell = row.steps[step];
+          if (cell?.active) {
+            triggerDrumHit(ctx, dest, drum.kitId, rowIdx, when, cell.velocity, row.pitch, row.gain);
+            // Trigger rhythmic sidechain ducking on all tracks subscribed to kick ducking
+            if (rowIdx === 0 && this.project) {
+              this.triggerSidechainDuck(when, cell.velocity);
+            }
+          }
+        });
+      }
+    }
+  }
+
+  private triggerSidechainDuck(when: number, velocity: number): void {
+    if (!this.project) return;
+    for (const track of this.project.tracks) {
+      if (!track.sidechain?.enabled || track.sidechain.amount <= 0.01) continue;
+      const nodes = this.trackNodes.get(track.id);
+      if (!nodes) continue;
+      const duckGain = Math.max(0.06, 1 - Math.min(0.92, track.sidechain.amount * velocity * 0.88));
+      const relSec = Math.max(0.05, (track.sidechain.releaseMs || 180) / 1000);
+      const param = nodes.sidechainGain.gain;
+      param.cancelScheduledValues(when);
+      param.setValueAtTime(1.0, when);
+      param.linearRampToValueAtTime(duckGain, when + 0.008);
+      param.exponentialRampToValueAtTime(1.0, when + 0.008 + relSec);
+    }
+  }
+
+  private scheduleMidiClip(
+    ctx: AudioContext,
+    dest: AudioNode,
+    clip: Clip,
+    synth: SynthSettings,
+    windowStart: number,
+    windowEnd: number,
+    bpm: number,
+    toCtxTime: (b: number) => number
+  ): void {
+    for (const note of clip.midi!.notes) {
+      const absStart = clip.startBeat + note.startBeat;
+      if (absStart > windowStart && absStart <= windowEnd && note.startBeat < clip.durationBeats) {
+        const durBeats = Math.min(note.durationBeats, clip.durationBeats - note.startBeat);
+        triggerSynthNote(
+          ctx,
+          dest,
+          note.pitch,
+          synth,
+          toCtxTime(absStart),
+          beatsToSeconds(durBeats, bpm),
+          note.velocity
+        );
+      }
+    }
+  }
+
+  private scheduleAudioClip(
+    ctx: AudioContext,
+    dest: AudioNode,
+    clip: Clip,
+    windowStart: number,
+    windowEnd: number,
+    bpm: number,
+    toCtxTime: (b: number) => number
+  ): void {
+    const audio = clip.audio!;
+    const buffer = this.assetBuffers.get(audio.assetId);
+    if (!buffer) return;
+
+    const absStart = clip.startBeat;
+    // Start clip either when window crosses clipStart OR when seeking/resuming inside clip
+    const isEntering = absStart > windowStart && absStart <= windowEnd;
+    const isInsideOnFirstTick =
+      this.needsInsideResync &&
+      this.currentBeat >= absStart &&
+      this.currentBeat < absStart + clip.durationBeats;
+
+    if (!isEntering && !isInsideOnFirstTick) return;
+
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    const rate = audio.playbackRate || 1;
+    src.playbackRate.value = rate;
+    if (audio.pitchSemitones) {
+      src.detune.value = audio.pitchSemitones * 100;
+    }
+
+    const playFromBeat = isInsideOnFirstTick ? this.currentBeat : absStart;
+    const offsetBeats = Math.max(0, audio.offsetBeats + (playFromBeat - absStart));
+    const offsetSec = beatsToSeconds(offsetBeats, bpm) * rate;
+    const remainingBeats = clip.durationBeats - (playFromBeat - absStart);
+    const bufferDurSec = Math.max(
+      0.02,
+      Math.min(buffer.duration - offsetSec, beatsToSeconds(remainingBeats, bpm) * rate)
+    );
+    const durSec = bufferDurSec / rate;
+
+    if (offsetSec >= buffer.duration || bufferDurSec <= 0.01) return;
+
+    const clipGain = ctx.createGain();
+    const targetGain = audio.gain ?? 1;
+    const startTime = toCtxTime(playFromBeat);
+    const fadeInSec = Math.min(durSec * 0.45, beatsToSeconds(audio.fadeIn || 0, bpm));
+    const fadeOutSec = Math.min(durSec * 0.45, beatsToSeconds(audio.fadeOut || 0, bpm));
+
+    if (!isInsideOnFirstTick && fadeInSec > 0.01) {
+      clipGain.gain.setValueAtTime(0.0001, startTime);
+      clipGain.gain.linearRampToValueAtTime(targetGain, startTime + fadeInSec);
+    } else {
+      clipGain.gain.setValueAtTime(targetGain, startTime);
+    }
+    if (fadeOutSec > 0.01) {
+      const fadeOutStart = startTime + Math.max(0.01, durSec - fadeOutSec);
+      clipGain.gain.setValueAtTime(targetGain, fadeOutStart);
+      clipGain.gain.linearRampToValueAtTime(0.0001, startTime + durSec);
+    }
+
+    src.connect(clipGain).connect(dest);
+    src.start(startTime, offsetSec, bufferDurSec);
+    this.scheduledAudioSources.add(src);
+    src.onended = () => {
+      this.scheduledAudioSources.delete(src);
+      clipGain.disconnect();
+    };
+  }
+
+  // Live auditioning
+  public async auditionSynthNote(midiNote: number, settings: SynthSettings, velocity = 0.8, durationSec = 0.55): Promise<void> {
+    const ctx = await this.ensureContext();
+    if (!this.masterBusIn) return;
+    triggerSynthNote(ctx, this.masterBusIn, midiNote, settings, ctx.currentTime, durationSec, velocity);
+  }
+
+  public async liveNoteOn(key: string, midiNote: number, settings: SynthSettings, velocity = 0.82): Promise<void> {
+    const ctx = await this.ensureContext();
+    if (!this.masterBusIn) return;
+    this.liveNoteOff(key);
+
+    const freq = 440 * Math.pow(2, (midiNote - 69) / 12);
+    const now = ctx.currentTime;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(settings.cutoff, now);
+    filter.Q.setValueAtTime(settings.resonance, now);
+
+    const amp = ctx.createGain();
+    amp.gain.setValueAtTime(0.0001, now);
+    amp.gain.linearRampToValueAtTime(velocity * 0.25, now + Math.max(0.005, settings.attack));
+
+    const osc1 = ctx.createOscillator();
+    osc1.type = settings.waveform;
+    osc1.frequency.setValueAtTime(freq, now);
+    osc1.detune.setValueAtTime(-settings.detune * 0.5, now);
+
+    const osc2 = ctx.createOscillator();
+    osc2.type = settings.waveform === 'sine' ? 'triangle' : settings.waveform;
+    osc2.frequency.setValueAtTime(freq, now);
+    osc2.detune.setValueAtTime(settings.detune * 0.5, now);
+
+    osc1.connect(filter);
+    osc2.connect(filter);
+    filter.connect(amp).connect(this.masterBusIn);
+    osc1.start(now);
+    osc2.start(now);
+
+    this.liveVoices.set(key, {
+      stop: () => {
+        const t = ctx.currentTime;
+        const rel = Math.max(0.04, settings.release);
+        amp.gain.cancelScheduledValues(t);
+        amp.gain.setTargetAtTime(0.0001, t, rel * 0.35);
+        osc1.stop(t + rel + 0.05);
+        osc2.stop(t + rel + 0.05);
+      },
+    });
+  }
+
+  public liveNoteOff(key: string): void {
+    const voice = this.liveVoices.get(key);
+    if (voice) {
+      voice.stop();
+      this.liveVoices.delete(key);
+    }
+  }
+
+  public async auditionDrumHit(kitId: DrumKitId, rowIndex: number, velocity = 0.88, pitch = 0): Promise<void> {
+    const ctx = await this.ensureContext();
+    if (!this.masterBusIn) return;
+    triggerDrumHit(ctx, this.masterBusIn, kitId, rowIndex, ctx.currentTime, velocity, pitch, 1.0);
+  }
+
+  public async previewChord(midiNotes: number[], settings: SynthSettings): Promise<void> {
+    const ctx = await this.ensureContext();
+    if (!this.masterBusIn) return;
+    const now = ctx.currentTime;
+    midiNotes.forEach((n, idx) => {
+      triggerSynthNote(ctx, this.masterBusIn!, n, settings, now + idx * 0.03, 1.3, 0.65);
+    });
+  }
+
+  public async previewBuffer(buffer: AudioBuffer): Promise<void> {
+    const ctx = await this.ensureContext();
+    if (!this.masterOut) return;
+    this.stopPreview();
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    const g = ctx.createGain();
+    g.gain.value = 0.8;
+    src.connect(g).connect(this.masterOut);
+    src.start(0);
+    this.previewSource = src;
+    src.onended = () => {
+      if (this.previewSource === src) this.previewSource = null;
+      g.disconnect();
+    };
+  }
+
+  public stopPreview(): void {
+    if (this.previewSource) {
+      try {
+        this.previewSource.stop();
+        this.previewSource.disconnect();
+      } catch {
+        // ignore
+      }
+      this.previewSource = null;
+    }
+  }
+
+  // Microphone input + Recording + Live Vocal Tuner
+  public async enableMicrophone(targetTrackId?: string, deviceId?: string): Promise<void> {
+    const ctx = await this.ensureContext();
+    const desiredId = typeof deviceId === 'string' ? deviceId : this.selectedInputDeviceId;
+    if (deviceId !== undefined && deviceId !== this.selectedInputDeviceId && this.micStream) {
+      this.disableMicrophone();
+    }
+    this.selectedInputDeviceId = desiredId;
+
+    if (this.micStream) {
+      if (targetTrackId) this.routeMicrophoneToTrack(targetTrackId);
+      return;
+    }
+
+    const audioConstraints: MediaTrackConstraints = {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+      ...(desiredId ? { deviceId: { exact: desiredId } } : {}),
+    };
+
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: audioConstraints,
+    });
+    this.micStream = stream;
+    this.micSource = ctx.createMediaStreamSource(stream);
+    this.micAnalyser = ctx.createAnalyser();
+    this.micAnalyser.fftSize = 2048;
+    this.micData = new Float32Array(new ArrayBuffer(this.micAnalyser.fftSize * 4));
+    this.micMonitorGain = ctx.createGain();
+    this.micMonitorGain.gain.value = this.monitorEnabled ? 0.75 : 0;
+
+    // Attach real-time AudioWorklet processor for zero-jank Noise Gate + Live AutoPitch
+    const rootKey = this.project?.rootKey ?? 'C';
+    const scale = this.project?.scale ?? 'minor';
+    this.micWorklet = await createLiveVocalWorkletNode(ctx, rootKey, scale, (open) => {
+      this.liveGateOpen = open;
+    });
+
+    // Attach lossless uncompressed PCM AudioWorklet recorder directly to raw micSource
+    // so takes are ALWAYS pure dry 24-bit WAV (non-destructive for re-tuning & preset changes)
+    this.pcmRecorder = await createPcmRecorderNode(ctx);
+
+    this.micSource.connect(this.micAnalyser);
+    if (this.pcmRecorder) {
+      this.micSource.connect(this.pcmRecorder.node);
+    }
+    if (this.micWorklet) {
+      this.micSource.connect(this.micWorklet);
+      this.micWorklet.connect(this.micMonitorGain);
+      this.micRecordDest = ctx.createMediaStreamDestination();
+      this.micWorklet.connect(this.micRecordDest);
+    } else {
+      this.micSource.connect(this.micMonitorGain);
+      this.micRecordDest = null;
+    }
+
+    this.routeMicrophoneToTrack(targetTrackId ?? null);
+    this.micActive = true;
+    this.syncLiveWorkletParams();
+  }
+
+  public routeMicrophoneToTrack(targetTrackId: string | null): void {
+    this.micTargetTrackId = targetTrackId;
+    this.syncLiveWorkletParams();
+    if (!this.micMonitorGain) return;
+    try {
+      this.micMonitorGain.disconnect();
+    } catch {
+      // ignore if not connected
+    }
+    if (targetTrackId && this.trackNodes.has(targetTrackId)) {
+      this.micMonitorGain.connect(this.trackNodes.get(targetTrackId)!.input);
+    } else if (this.masterBusIn) {
+      this.micMonitorGain.connect(this.masterBusIn);
+    }
+  }
+
+  public setLiveAutoPitchEnabled(enabled: boolean): void {
+    this.liveAutoPitchEnabled = enabled;
+    this.syncLiveWorkletParams();
+  }
+
+  public isLiveAutoPitchEnabled(): boolean {
+    return this.liveAutoPitchEnabled;
+  }
+
+  public isLiveGateOpen(): boolean {
+    return this.liveGateOpen;
+  }
+
+  public disableMicrophone(): void {
+    if (this.micStream) {
+      this.micStream.getTracks().forEach((t) => t.stop());
+      this.micStream = null;
+    }
+    this.micSource?.disconnect();
+    this.micWorklet?.disconnect();
+    this.micMonitorGain?.disconnect();
+    this.micRecordDest?.disconnect();
+    this.pcmRecorder?.dispose();
+    this.micSource = null;
+    this.micWorklet = null;
+    this.micRecordDest = null;
+    this.pcmRecorder = null;
+    this.micAnalyser = null;
+    this.micMonitorGain = null;
+    this.micTargetTrackId = null;
+    this.liveGateOpen = true;
+    this.micActive = false;
+  }
+
+  public getSystemLatencyMs(): number {
+    if (!this.ctx) return 0;
+    const base = (this.ctx.baseLatency ?? 0) * 1000;
+    const out = (this.ctx.outputLatency ?? 0) * 1000;
+    return Math.round(base + out);
+  }
+
+  public getMicLatencyOffsetMs(): number {
+    return this.micLatencyOffsetMs;
+  }
+
+  public setMicLatencyOffsetMs(ms: number): void {
+    this.micLatencyOffsetMs = Math.max(0, Math.min(250, Math.round(ms)));
+    try {
+      window.localStorage.setItem('stemline.micLatencyMs.v1', String(this.micLatencyOffsetMs));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  public isPcmLosslessActive(): boolean {
+    return Boolean(this.pcmRecorder) && this.recordDryLossless;
+  }
+
+  public getRecordDryLossless(): boolean {
+    return this.recordDryLossless;
+  }
+
+  public setRecordDryLossless(enabled: boolean): void {
+    this.recordDryLossless = enabled;
+  }
+
+  public setMicMonitor(enabled: boolean): void {
+    this.monitorEnabled = enabled;
+    if (this.micMonitorGain && this.ctx) {
+      this.micMonitorGain.gain.setTargetAtTime(enabled ? 0.75 : 0, this.ctx.currentTime, 0.02);
+    }
+  }
+
+  public isMicrophoneActive(): boolean {
+    return this.micActive;
+  }
+
+  public getSelectedInputDeviceId(): string {
+    return this.selectedInputDeviceId;
+  }
+
+  public setSelectedInputDeviceId(deviceId: string): void {
+    this.selectedInputDeviceId = deviceId;
+  }
+
+  public getSelectedOutputDeviceId(): string {
+    return this.selectedOutputDeviceId;
+  }
+
+  public async setOutputDeviceId(deviceId: string): Promise<boolean> {
+    this.selectedOutputDeviceId = deviceId;
+    if (!this.ctx) return true;
+    const sinkCtx = this.ctx as AudioContext & { setSinkId?: (id: string) => Promise<void> };
+    if (typeof sinkCtx.setSinkId === 'function') {
+      try {
+        await sinkCtx.setSinkId(deviceId || '');
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  public async startRecording(targetTrackId: string): Promise<void> {
+    if (!this.micStream) {
+      await this.enableMicrophone(targetTrackId);
+    }
+    if (!this.micStream) {
+      throw new Error('Microphone stream is unavailable.');
+    }
+
+    // Primary studio path: Lossless uncompressed 32-bit float PCM AudioWorklet capture (saved as 24-bit WAV)
+    // Keeps raw vocal dry & untouched while you monitor live through AutoPitch + Noise Gate + FX chain!
+    if (this.pcmRecorder && this.recordDryLossless) {
+      this.mediaRecorder = null;
+      this.pcmRecorder.start();
+      this.isRecording = true;
+      return;
+    }
+
+    // Secondary path: print live processed stream (or fallback if AudioWorklet unavailable) at high 256kbps
+    const useProcessedStream = Boolean(this.micRecordDest && this.liveAutoPitchEnabled && !this.recordDryLossless);
+    const streamToRecord = useProcessedStream ? this.micRecordDest!.stream : this.micStream;
+
+    this.recordedChunks = [];
+    const mimeCandidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
+    const supportedMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m));
+    const recorder = supportedMime
+      ? new MediaRecorder(streamToRecord, { mimeType: supportedMime, audioBitsPerSecond: 256000 })
+      : new MediaRecorder(streamToRecord, { audioBitsPerSecond: 256000 });
+
+    recorder.ondataavailable = (ev) => {
+      if (ev.data.size > 0) this.recordedChunks.push(ev.data);
+    };
+    this.mediaRecorder = recorder;
+    this.isRecording = true;
+    recorder.start(100);
+  }
+
+  public async stopRecording(): Promise<{ blob: Blob; buffer: AudioBuffer } | null> {
+    if (!this.isRecording) return null;
+
+    if (!this.mediaRecorder && this.pcmRecorder && this.ctx) {
+      this.isRecording = false;
+      const totalTrimMs = this.getSystemLatencyMs() + this.micLatencyOffsetMs;
+      const buffer = await this.pcmRecorder.stopAndBuildBuffer(this.ctx, totalTrimMs);
+      if (!buffer) return null;
+      const blob = encodeAudioBufferToWav(buffer, 24);
+      return { blob, buffer };
+    }
+
+    if (!this.mediaRecorder) return null;
+    const recorder = this.mediaRecorder;
+    this.isRecording = false;
+
+    const blob = await new Promise<Blob>((resolve) => {
+      recorder.onstop = () => {
+        const mime = recorder.mimeType || 'audio/webm';
+        resolve(new Blob(this.recordedChunks, { type: mime }));
+      };
+      recorder.stop();
+    });
+
+    this.mediaRecorder = null;
+    this.recordedChunks = [];
+    if (blob.size === 0) return null;
+
+    const buffer = await this.decodeBlob(blob);
+    return { blob, buffer };
+  }
+
+  public getIsRecording(): boolean {
+    return this.isRecording;
+  }
+
+  public getMeters(rootKey: RootKey = 'C', scale: ScaleType = 'minor'): EngineMeters {
+    const tracks: Record<string, { peak: number; rms: number }> = {};
+
+    for (const [id, nodes] of this.trackNodes.entries()) {
+      nodes.analyser.getFloatTimeDomainData(nodes.dataArray);
+      let sum = 0;
+      let peak = 0;
+      for (let i = 0; i < nodes.dataArray.length; i++) {
+        const v = Math.abs(nodes.dataArray[i]);
+        if (v > peak) peak = v;
+        sum += v * v;
+      }
+      const rms = Math.sqrt(sum / nodes.dataArray.length);
+      const prevPeak = this.trackPeaks[id] || 0;
+      const smoothPeak = peak > prevPeak ? peak : prevPeak * 0.9;
+      this.trackPeaks[id] = smoothPeak;
+      tracks[id] = { peak: smoothPeak, rms };
+    }
+
+    let masterLeft = 0;
+    let masterRight = 0;
+    let masterRms = 0;
+
+    if (this.masterAnalyserL && this.masterAnalyserR && this.masterDataL && this.masterDataR) {
+      this.masterAnalyserL.getFloatTimeDomainData(this.masterDataL);
+      this.masterAnalyserR.getFloatTimeDomainData(this.masterDataR);
+      let sumL = 0;
+      let sumR = 0;
+      let dotLR = 0;
+      for (let i = 0; i < this.masterDataL.length; i++) {
+        const rawL = this.masterDataL[i];
+        const rawR = this.masterDataR[i];
+        const l = Math.abs(rawL);
+        const r = Math.abs(rawR);
+        if (l > masterLeft) masterLeft = l;
+        if (r > masterRight) masterRight = r;
+        sumL += rawL * rawL;
+        sumR += rawR * rawR;
+        dotLR += rawL * rawR;
+      }
+      masterRms = Math.sqrt((sumL + sumR) / (2 * this.masterDataL.length));
+      const denom = Math.sqrt(sumL * sumR);
+      if (denom > 1e-6) {
+        const instCorr = Math.max(-1, Math.min(1, dotLR / denom));
+        this.phaseCorrSmooth = this.phaseCorrSmooth * 0.85 + instCorr * 0.15;
+      }
+    }
+
+    const masterPeak = Math.max(masterLeft, masterRight);
+    const masterPeakDb = gainToDb(masterPeak);
+    const masterRmsDb = gainToDb(masterRms);
+
+    // Sliding window approximation of integrated LUFS (K-weighted offset approx)
+    if (this.isPlaying && masterRms > 0.0005) {
+      this.lufsWindow.push(masterRms * masterRms);
+      if (this.lufsWindow.length > 90) this.lufsWindow.shift();
+    }
+    const meanSq =
+      this.lufsWindow.length > 0
+        ? this.lufsWindow.reduce((a, b) => a + b, 0) / this.lufsWindow.length
+        : 0;
+    const estimatedLufs = meanSq > 0.000001 ? Math.max(-60, 10 * Math.log10(meanSq) - 0.691) : -60;
+
+    if (this.masterFreqAnalyser && this.masterFreqData) {
+      this.masterFreqAnalyser.getFloatFrequencyData(this.masterFreqData);
+    }
+
+    // Mic level & vocal pitch detection
+    let micLevel = 0;
+    let detectedFreq: number | null = null;
+    let detectedNote: string | null = null;
+    let targetNote: string | null = null;
+    let centsOff = 0;
+
+    if (this.micAnalyser && this.micData && this.ctx) {
+      this.micAnalyser.getFloatTimeDomainData(this.micData);
+      let sum = 0;
+      for (let i = 0; i < this.micData.length; i++) {
+        sum += this.micData[i] * this.micData[i];
+      }
+      micLevel = Math.min(1, Math.sqrt(sum / this.micData.length) * 4);
+      detectedFreq = detectPitchHz(this.micData, this.ctx.sampleRate);
+      if (detectedFreq) {
+        const midiFloat = freqToMidi(detectedFreq);
+        detectedNote = midiToNoteName(midiFloat);
+        const snapped = snapMidiToScale(midiFloat, rootKey, scale);
+        targetNote = midiToNoteName(snapped.targetMidi);
+        centsOff = snapped.centsOff;
+      }
+    }
+
+    const limiterGrDb = this.masterDspWorklet
+      ? this.masterGrDb
+      : this.masterLimiter
+        ? Math.min(0, this.masterLimiter.reduction)
+        : 0;
+
+    return {
+      tracks,
+      masterLeft,
+      masterRight,
+      masterPeakDb,
+      masterRmsDb,
+      estimatedLufs,
+      limiterGrDb,
+      phaseCorrelation: this.phaseCorrSmooth,
+      spectrum: this.masterFreqData,
+      micLevel,
+      detectedFreq,
+      detectedNote,
+      targetNote,
+      centsOff,
+    };
+  }
+}
+
+export const audioEngine = new StudioAudioEngine();

@@ -1,0 +1,6 @@
+{
+  "name": "Stemline",
+  "description": "Industry-standard browser and installable music production studio with multi-track recording, drum sequencer, synth and piano roll, pro mixer, vocal pitch correction, built-in loops, smart mastering, chord suggestions, and local WAV export.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
