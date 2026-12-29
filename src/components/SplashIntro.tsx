@@ -703,7 +703,7 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({ onComplete }) => {
           className="relative w-[min(86vw,500px)] sm:w-[min(74vw,540px)] aspect-square will-change-transform"
         >
           <img
-            src="/assets/aistudio/image_50deba2b.png"
+            src="/assets/splash-logo.webp"
             alt="Dovexio — Record. Tune. Mix. Master."
             draggable={false}
             className="splash-logo-mask h-full w-full object-contain mix-blend-screen"

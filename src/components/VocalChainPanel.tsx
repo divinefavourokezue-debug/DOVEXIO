@@ -80,11 +80,11 @@ const HARMONY_INTERVALS: Array<{ value: number; label: string }> = [
 ];
 
 const FEATURED_VOCAL_PRESET_IDS = [
+  'vox_raw_clean',
   'vox_studio_warm',
   'vox_crisp_pop',
   'vox_airy_rnb',
   'vox_radio_rap',
-  'vox_raw_clean',
   'vox_afro_smooth',
   'vox_gospel_lead',
   'vox_trap_autotune',
@@ -112,6 +112,10 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
   const [monitorOn, setMonitorOn] = useState(false);
   const [liveAutoPitch, setLiveAutoPitch] = useState(audioEngine.isLiveAutoPitchEnabled());
   const [losslessPcm, setLosslessPcm] = useState(audioEngine.getRecordDryLossless());
+  const [micProfile, setMicProfile] = useState<'clean_voice' | 'headphones_clean' | 'studio_raw'>(
+    audioEngine.getMicProfile()
+  );
+  const [micInputGain, setMicInputGain] = useState(audioEngine.getMicInputGain());
   const [latencyMs, setLatencyMs] = useState(audioEngine.getMicLatencyOffsetMs());
   const [showLatencyPop, setShowLatencyPop] = useState(false);
   const [processing, setProcessing] = useState<'tune' | 'reverse' | 'restore' | null>(null);
@@ -190,7 +194,8 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
   );
 
   const activePresetId = useMemo(() => {
-    if (!vocalTrack) return 'vox_studio_warm';
+    if (!vocalTrack) return 'vox_raw_clean';
+    if (vocalTrack.fxAllBypassed) return 'vox_raw_clean';
     if (vocalTrack.fxPresetId && allStepPresets.some((p) => p.id === vocalTrack.fxPresetId)) {
       return vocalTrack.fxPresetId;
     }
@@ -201,8 +206,8 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
     ) {
       return vocalTrack.fxPresetId;
     }
-    const fallbackId = vocalTrack.vocal ? `vox_${vocalTrack.vocal.presetId}` : 'vox_studio_warm';
-    return VOCAL_LIBRARY.some((p) => p.id === fallbackId) ? fallbackId : 'vox_studio_warm';
+    const fallbackId = vocalTrack.vocal ? `vox_${vocalTrack.vocal.presetId}` : 'vox_raw_clean';
+    return VOCAL_LIBRARY.some((p) => p.id === fallbackId) ? fallbackId : 'vox_raw_clean';
   }, [allStepPresets, vocalTrack]);
 
   if (!vocalTrack || !vocalTrack.vocal) {
@@ -261,6 +266,7 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
         : undefined;
     const presetMix =
       'fxMix' in preset && typeof preset.fxMix === 'number' ? preset.fxMix : undefined;
+    const isRawPreset = preset.id === 'vox_raw_clean';
     onUpdateTrack(vocalTrack.id, {
       eq: { ...preset.eq },
       comp: { ...preset.comp },
@@ -268,13 +274,13 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
       fxBypass: presetBypass,
       ...(presetGate ? { gate: presetGate } : {}),
       ...(presetSc ? { sidechain: presetSc } : {}),
-      ...(presetChain ? { fxChain: presetChain } : {}),
+      ...(isRawPreset ? { fxChain: [] } : presetChain ? { fxChain: presetChain } : {}),
       ...(presetMix !== undefined ? { fxMix: presetMix } : {}),
-      fxAllBypassed: false,
+      fxAllBypassed: isRawPreset,
       reverbSend: preset.reverbSend,
       delaySend: preset.delaySend,
       fxPresetId: preset.id,
-      fxPresetName: preset.name,
+      fxPresetName: isRawPreset ? 'Raw Voice' : preset.name,
       ...(preset.vocal
         ? {
             vocal: {
@@ -447,10 +453,10 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
                 ? 'border border-[#303542] bg-[#0B0D12] text-[#9299AB] hover:text-[#F1F3F9]'
                 : 'border border-[#22C55E]/55 bg-[#22C55E]/15 text-[#22C55E] hover:bg-[#22C55E]/25'
             }`}
-            title="Enable/Bypass Vocal Chain (A/B compare)"
+            title="Switch between pure Raw Voice (No FX) and active vocal preset"
           >
             <Power className="h-3 w-3" />
-            <span>{allBypassed ? 'Chain Bypassed (A)' : 'Vocal Chain On (B)'}</span>
+            <span>{allBypassed ? 'Raw Voice (No FX)' : 'Preset On · Tap for Raw'}</span>
           </button>
 
           {/* View Switcher: Easy Mix / Pro Rack / FX Chain / AutoPitch */}
@@ -680,6 +686,77 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
                       Done
                     </button>
                   </div>
+                  <div className="space-y-1">
+                    <div className="text-[10px] font-medium text-[#9299AB]">Mic Mode</div>
+                    <div className="grid grid-cols-3 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMicProfile('clean_voice');
+                          void audioEngine.setMicProfile('clean_voice');
+                        }}
+                        className={`rounded-lg border px-1.5 py-1.5 text-[9px] font-semibold transition-colors ${
+                          micProfile === 'clean_voice'
+                            ? 'border-[#22C55E]/60 bg-[#22C55E]/15 text-[#22C55E]'
+                            : 'border-[#303542] bg-[#0B0D12] text-[#9299AB] hover:text-[#F1F3F9]'
+                        }`}
+                        title="Best for built-in phone/laptop speakers & mic"
+                      >
+                        Phone
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMicProfile('headphones_clean');
+                          void audioEngine.setMicProfile('headphones_clean');
+                        }}
+                        className={`rounded-lg border px-1.5 py-1.5 text-[9px] font-semibold transition-colors ${
+                          micProfile === 'headphones_clean'
+                            ? 'border-[#22C55E]/60 bg-[#22C55E]/15 text-[#22C55E]'
+                            : 'border-[#303542] bg-[#0B0D12] text-[#9299AB] hover:text-[#F1F3F9]'
+                        }`}
+                        title="Best for wired/Bluetooth earbuds — removes room hiss with zero echo artifacts"
+                      >
+                        Headphones
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMicProfile('studio_raw');
+                          void audioEngine.setMicProfile('studio_raw');
+                        }}
+                        className={`rounded-lg border px-1.5 py-1.5 text-[9px] font-semibold transition-colors ${
+                          micProfile === 'studio_raw'
+                            ? 'border-[#3B82F6]/60 bg-[#3B82F6]/15 text-[#60A5FA]'
+                            : 'border-[#303542] bg-[#0B0D12] text-[#9299AB] hover:text-[#F1F3F9]'
+                        }`}
+                        title="Pure raw bypass for USB/XLR audio interfaces"
+                      >
+                        Studio
+                      </button>
+                    </div>
+                  </div>
+                  <label className="block space-y-1 text-[10px] text-[#9299AB]">
+                    <div className="flex justify-between tabular-nums">
+                      <span>Mic Level</span>
+                      <span className="font-mono text-[#F1F3F9]">
+                        {Math.round(micInputGain * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.25}
+                      max={2.0}
+                      step={0.05}
+                      value={micInputGain}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setMicInputGain(v);
+                        audioEngine.setMicInputGain(v);
+                      }}
+                      className="studio-slider w-full"
+                    />
+                  </label>
                   <button
                     type="button"
                     onClick={() => {
@@ -705,7 +782,7 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
                     <input
                       type="range"
                       min={0}
-                      max={250}
+                      max={180}
                       step={5}
                       value={latencyMs}
                       onChange={(e) => {

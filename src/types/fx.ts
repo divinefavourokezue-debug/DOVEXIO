@@ -180,7 +180,9 @@ export type MasteringProfileId =
   | 'natural'
   | 'cinematic'
   | 'spatial'
-  | 'punch';
+  | 'punch'
+  | 'afro_bounce'
+  | 'podcast_voice';
 
 export interface MasteringProfileDef {
   id: MasteringProfileId;

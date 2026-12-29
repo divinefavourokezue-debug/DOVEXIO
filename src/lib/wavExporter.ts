@@ -645,7 +645,14 @@ export function encodeAudioBufferToWav(buffer: AudioBuffer, bitDepth: 16 | 24 = 
   let offset = 44;
   for (let i = 0; i < numFrames; i++) {
     for (let ch = 0; ch < numChannels; ch++) {
-      let sample = Math.max(-1, Math.min(1, channels[ch][i]));
+      let sample = channels[ch][i];
+      if (!Number.isFinite(sample)) sample = 0;
+      const absS = sample < 0 ? -sample : sample;
+      if (absS > 0.94) {
+        const sign = sample < 0 ? -1 : 1;
+        sample = sign * (0.94 + 0.058 * Math.tanh((absS - 0.94) * 10));
+      }
+      sample = Math.max(-1, Math.min(1, sample));
       if (bitDepth === 16) {
         // Subtle TPDF dither for cleaner 16-bit quantization
         const dither = (Math.random() - Math.random()) / 32768;

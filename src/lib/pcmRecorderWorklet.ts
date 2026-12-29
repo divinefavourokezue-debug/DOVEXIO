@@ -1,9 +1,12 @@
 /**
- * Lossless 32-bit Float PCM AudioWorklet vocal recorder.
- * Captures uncompressed raw microphone audio directly on the audio rendering thread
- * in batched 2048-sample chunks (16x fewer postMessage transfers to prevent crackling/dropouts),
- * then outputs a studio 24-bit PCM WAV Blob + AudioBuffer.
- * Always stores the clean dry vocal so AutoPitch, Gate, EQ, and De-Esser remain non-destructive.
+ * Lossless 32-bit Float PCM AudioWorklet vocal recorder (v2 — crack-free).
+ * - Uses `numberOfOutputs: 1` (wired to a silent 0-gain sink) so iOS Safari, Android Chrome,
+ *   and desktop browsers ALWAYS pull every audio block without dropping or crackling.
+ * - Forces explicit mono capture (`channelCount: 1, channelCountMode: 'explicit'`) to eliminate
+ *   mid-take stereo mismatches and halve CPU/memory usage.
+ * - Includes a clean 28 Hz DC-offset / subsonic rumble blocker + soft-knee peak guard.
+ * - Uses batched 4096-sample transfers with a zero-GC recycled buffer pool on the audio thread.
+ * - Applies automatic 8 ms fade-in & 12 ms fade-out + safe latency trim cap so takes never pop.
  */
 
 const registeredContexts = new WeakSet<AudioContext>();
@@ -11,73 +14,135 @@ let cachedBlobUrl: string | null = null;
 
 const WORKLET_CODE = `
 class StemlinePcmRecorder extends AudioWorkletProcessor {
+  static get parameterDescriptors() {
+    return [
+      { name: 'inputGain', defaultValue: 1.0, minValue: 0.1, maxValue: 2.5, automationRate: 'k-rate' },
+    ];
+  }
+
   constructor() {
     super();
     this.recording = false;
-    this.batchSize = 2048;
-    this.bufL = new Float32Array(this.batchSize);
-    this.bufR = new Float32Array(this.batchSize);
+    this.batchSize = 4096;
+    this.activeBuf = new Float32Array(this.batchSize);
+    this.freePool = [];
+    // Pre-allocate 4 spare buffers so process() never allocates during capture
+    for (let i = 0; i < 4; i++) {
+      this.freePool.push(new Float32Array(this.batchSize));
+    }
     this.fill = 0;
-    this.hasStereo = false;
+
+    // 28 Hz 1-pole DC / subsonic rumble blocker
+    this.hpAlpha = Math.exp((-2 * Math.PI * 28) / sampleRate);
+    this.hpPrevX = 0;
+    this.hpPrevY = 0;
+    this.smoothGain = 1.0;
 
     this.port.onmessage = (ev) => {
-      if (ev.data && ev.data.type === 'start') {
+      const msg = ev.data;
+      if (!msg) return;
+      if (msg.type === 'start') {
         this.fill = 0;
-        this.hasStereo = false;
+        this.hpPrevX = 0;
+        this.hpPrevY = 0;
         this.recording = true;
-      } else if (ev.data && ev.data.type === 'stop') {
+      } else if (msg.type === 'stop') {
         this.recording = false;
-        this.flush();
+        this.flush(true);
         this.port.postMessage({ type: 'stopped' });
+      } else if (msg.type === 'recycle' && msg.buf instanceof Float32Array) {
+        if (msg.buf.length === this.batchSize && this.freePool.length < 8) {
+          this.freePool.push(msg.buf);
+        }
       }
     };
   }
 
-  flush() {
+  flush(isFinal) {
     if (this.fill <= 0) return;
     const len = this.fill;
-    const outL = new Float32Array(len);
-    outL.set(this.bufL.subarray(0, len));
-    if (this.hasStereo) {
-      const outR = new Float32Array(len);
-      outR.set(this.bufR.subarray(0, len));
-      this.port.postMessage({ type: 'chunk', ch0: outL, ch1: outR }, [outL.buffer, outR.buffer]);
-    } else {
-      this.port.postMessage({ type: 'chunk', ch0: outL }, [outL.buffer]);
+    if (isFinal && len < this.batchSize) {
+      const tail = new Float32Array(len);
+      tail.set(this.activeBuf.subarray(0, len));
+      this.port.postMessage({ type: 'chunk', ch0: tail, len, pooled: false }, [tail.buffer]);
+      this.fill = 0;
+      return;
     }
+
+    const out = this.activeBuf;
+    this.activeBuf = this.freePool.length > 0 ? this.freePool.pop() : new Float32Array(this.batchSize);
     this.fill = 0;
+    this.port.postMessage({ type: 'chunk', ch0: out, len, pooled: true }, [out.buffer]);
   }
 
-  process(inputs) {
+  process(inputs, outputs, parameters) {
+    // Keep output strictly silent (worklet is wired to a 0-gain sink so WebKit pulls every block)
+    const out = outputs[0];
+    if (out && out[0]) {
+      out[0].fill(0);
+    }
+
     if (!this.recording) return true;
     const input = inputs[0];
     if (!input || input.length === 0 || !input[0]) return true;
+
     const ch0 = input[0];
     const ch1 = input.length > 1 && input[1] ? input[1] : null;
-    if (ch1) this.hasStereo = true;
+    const targetGain = parameters.inputGain[0];
+    const gainCoeff = 0.015;
+    const hpAlpha = this.hpAlpha;
+    let prevX = this.hpPrevX;
+    let prevY = this.hpPrevY;
+    let g = this.smoothGain;
 
-    let idx = 0;
     const len = ch0.length;
+    let idx = 0;
     while (idx < len) {
       const take = Math.min(this.batchSize - this.fill, len - idx);
+      const dst = this.activeBuf;
+      const base = this.fill;
       for (let i = 0; i < take; i++) {
-        const s0 = ch0[idx + i];
-        this.bufL[this.fill + i] = Number.isFinite(s0) ? s0 : 0;
-        if (this.hasStereo) {
-          const s1 = ch1 ? ch1[idx + i] : s0;
-          this.bufR[this.fill + i] = Number.isFinite(s1) ? s1 : 0;
+        // Safely sum to mono if device delivers dual channels
+        let raw = ch0[idx + i];
+        if (!Number.isFinite(raw)) raw = 0;
+        if (ch1) {
+          let r = ch1[idx + i];
+          if (!Number.isFinite(r)) r = 0;
+          raw = 0.5 * (raw + r);
         }
+
+        // Remove DC bias & subsonic handling thumps
+        const hp = hpAlpha * (prevY + raw - prevX);
+        prevX = raw;
+        prevY = hp;
+
+        // Smooth input gain
+        g += (targetGain - g) * gainCoeff;
+        let s = hp * g;
+
+        // Soft-knee peak guard above 0.90 FS avoids harsh digital crack/clip on loud singing
+        const ax = s < 0 ? -s : s;
+        if (ax > 0.9) {
+          const sign = s < 0 ? -1 : 1;
+          s = sign * (0.9 + 0.09 * Math.tanh((ax - 0.9) * 8.0));
+        }
+
+        dst[base + i] = s;
       }
       this.fill += take;
       idx += take;
       if (this.fill >= this.batchSize) {
-        this.flush();
+        this.flush(false);
       }
     }
+
+    this.hpPrevX = prevX;
+    this.hpPrevY = prevY;
+    this.smoothGain = g;
     return true;
   }
 }
-registerProcessor('stemline-pcm-recorder', StemlinePcmRecorder);
+registerProcessor('stemline-pcm-recorder-v2', StemlinePcmRecorder);
 `;
 
 function getRecorderBlobUrl(): string {
@@ -88,10 +153,17 @@ function getRecorderBlobUrl(): string {
   return cachedBlobUrl;
 }
 
+export interface PcmCaptureResult {
+  buffer: AudioBuffer;
+  peak: number;
+  clipped: boolean;
+}
+
 export interface PcmCaptureSession {
   node: AudioWorkletNode;
+  setInputGain: (gain: number) => void;
   start: () => void;
-  stopAndBuildBuffer: (ctx: AudioContext, trimStartMs?: number) => Promise<AudioBuffer | null>;
+  stopAndBuildBuffer: (ctx: AudioContext, trimStartMs?: number) => Promise<PcmCaptureResult | null>;
   dispose: () => void;
 }
 
@@ -102,28 +174,44 @@ export async function createPcmRecorderNode(ctx: AudioContext): Promise<PcmCaptu
       await ctx.audioWorklet.addModule(getRecorderBlobUrl());
       registeredContexts.add(ctx);
     }
-    const node = new AudioWorkletNode(ctx, 'stemline-pcm-recorder', {
+    const node = new AudioWorkletNode(ctx, 'stemline-pcm-recorder-v2', {
       numberOfInputs: 1,
-      numberOfOutputs: 0,
+      numberOfOutputs: 1,
+      outputChannelCount: [1],
       channelCount: 1,
+      channelCountMode: 'explicit',
     });
 
-    let chunksL: Float32Array[] = [];
-    let chunksR: Float32Array[] = [];
-    let hasStereo = false;
+    let chunks: Float32Array[] = [];
     let totalSamples = 0;
+    let peakSample = 0;
     let stopResolver: (() => void) | null = null;
+    let inputGain = 1.0;
 
-    node.port.onmessage = (ev: MessageEvent<{ type: string; ch0?: Float32Array; ch1?: Float32Array }>) => {
+    node.port.onmessage = (
+      ev: MessageEvent<{ type: string; ch0?: Float32Array; len?: number; pooled?: boolean }>
+    ) => {
       const msg = ev.data;
       if (!msg) return;
       if (msg.type === 'chunk' && msg.ch0) {
-        chunksL.push(msg.ch0);
-        if (msg.ch1) {
-          hasStereo = true;
-          chunksR.push(msg.ch1);
+        const len = msg.len ?? msg.ch0.length;
+        // Copy out & immediately return full pooled buffers to worklet for zero-GC recording
+        const slice = new Float32Array(len);
+        slice.set(msg.ch0.subarray(0, len));
+        for (let i = 0; i < len; i++) {
+          const a = Math.abs(slice[i]);
+          if (a > peakSample) peakSample = a;
         }
-        totalSamples += msg.ch0.length;
+        chunks.push(slice);
+        totalSamples += len;
+
+        if (msg.pooled) {
+          try {
+            node.port.postMessage({ type: 'recycle', buf: msg.ch0 }, [msg.ch0.buffer]);
+          } catch {
+            // ignore if node disposed
+          }
+        }
       } else if (msg.type === 'stopped') {
         stopResolver?.();
         stopResolver = null;
@@ -132,16 +220,20 @@ export async function createPcmRecorderNode(ctx: AudioContext): Promise<PcmCaptu
 
     return {
       node,
+      setInputGain: (gain: number) => {
+        inputGain = Math.max(0.25, Math.min(2.0, gain));
+        node.parameters.get('inputGain')?.setTargetAtTime(inputGain, ctx.currentTime, 0.015);
+      },
       start: () => {
-        chunksL = [];
-        chunksR = [];
-        hasStereo = false;
+        chunks = [];
         totalSamples = 0;
+        peakSample = 0;
+        node.parameters.get('inputGain')?.setValueAtTime(inputGain, ctx.currentTime);
         node.port.postMessage({ type: 'start' });
       },
       stopAndBuildBuffer: async (audioCtx: AudioContext, trimStartMs = 0) => {
         await new Promise<void>((resolve) => {
-          const timer = window.setTimeout(resolve, 250);
+          const timer = window.setTimeout(resolve, 350);
           stopResolver = () => {
             window.clearTimeout(timer);
             resolve();
@@ -151,49 +243,69 @@ export async function createPcmRecorderNode(ctx: AudioContext): Promise<PcmCaptu
 
         if (totalSamples < 256) return null;
 
-        // Latency compensation: trim initial round-trip delay samples so vocal locks to the beat grid
+        // Safe latency trim cap (<= 180 ms) so bogus Bluetooth/mobile outputLatency never chops off first syllable
+        const safeTrimMs = Math.max(0, Math.min(180, trimStartMs));
         const trimSamples = Math.min(
           Math.max(0, totalSamples - 256),
-          Math.max(0, Math.round((trimStartMs / 1000) * audioCtx.sampleRate))
+          Math.round((safeTrimMs / 1000) * audioCtx.sampleRate)
         );
         const outSamples = totalSamples - trimSamples;
-        const channels = hasStereo ? 2 : 1;
-        const buffer = audioCtx.createBuffer(channels, outSamples, audioCtx.sampleRate);
+        const buffer = audioCtx.createBuffer(1, outSamples, audioCtx.sampleRate);
+        const dest = buffer.getChannelData(0);
 
-        const copyChunks = (chunks: Float32Array[], dest: Float32Array) => {
-          let readSkipped = 0;
-          let writeOffset = 0;
-          for (const chunk of chunks) {
-            if (readSkipped + chunk.length <= trimSamples) {
-              readSkipped += chunk.length;
-              continue;
-            }
-            const startInChunk = Math.max(0, trimSamples - readSkipped);
-            readSkipped += startInChunk;
-            const slice = startInChunk > 0 ? chunk.subarray(startInChunk) : chunk;
-            const remaining = outSamples - writeOffset;
-            if (remaining <= 0) break;
-            if (slice.length <= remaining) {
-              dest.set(slice, writeOffset);
-              writeOffset += slice.length;
-            } else {
-              dest.set(slice.subarray(0, remaining), writeOffset);
-              writeOffset += remaining;
-            }
+        let readSkipped = 0;
+        let writeOffset = 0;
+        for (const chunk of chunks) {
+          if (readSkipped + chunk.length <= trimSamples) {
+            readSkipped += chunk.length;
+            continue;
           }
-        };
-
-        copyChunks(chunksL, buffer.getChannelData(0));
-        if (hasStereo && chunksR.length === chunksL.length) {
-          copyChunks(chunksR, buffer.getChannelData(1));
+          const startInChunk = Math.max(0, trimSamples - readSkipped);
+          readSkipped += startInChunk;
+          const slice = startInChunk > 0 ? chunk.subarray(startInChunk) : chunk;
+          const remaining = outSamples - writeOffset;
+          if (remaining <= 0) break;
+          if (slice.length <= remaining) {
+            dest.set(slice, writeOffset);
+            writeOffset += slice.length;
+          } else {
+            dest.set(slice.subarray(0, remaining), writeOffset);
+            writeOffset += remaining;
+          }
         }
 
-        // Release captured memory
-        chunksL = [];
-        chunksR = [];
-        totalSamples = 0;
+        // Remove any residual DC offset across the finished take
+        let mean = 0;
+        for (let i = 0; i < outSamples; i++) mean += dest[i];
+        mean /= Math.max(1, outSamples);
+        if (Math.abs(mean) > 0.0005) {
+          for (let i = 0; i < outSamples; i++) dest[i] -= mean;
+        }
 
-        return buffer;
+        // Micro edge fades (8 ms in, 12 ms out) guarantee zero start/end click or pop
+        const fadeInSamples = Math.min(Math.floor(outSamples * 0.2), Math.floor(audioCtx.sampleRate * 0.008));
+        const fadeOutSamples = Math.min(Math.floor(outSamples * 0.2), Math.floor(audioCtx.sampleRate * 0.012));
+        for (let i = 0; i < fadeInSamples; i++) {
+          dest[i] *= i / Math.max(1, fadeInSamples);
+        }
+        for (let i = 0; i < fadeOutSamples; i++) {
+          dest[outSamples - 1 - i] *= i / Math.max(1, fadeOutSamples);
+        }
+
+        // Measure final peak
+        let finalPeak = 0;
+        for (let i = 0; i < outSamples; i++) {
+          const a = Math.abs(dest[i]);
+          if (a > finalPeak) finalPeak = a;
+        }
+
+        const clipped = peakSample >= 0.96 || finalPeak >= 0.96;
+
+        chunks = [];
+        totalSamples = 0;
+        peakSample = 0;
+
+        return { buffer, peak: finalPeak, clipped };
       },
       dispose: () => {
         try {
@@ -202,8 +314,7 @@ export async function createPcmRecorderNode(ctx: AudioContext): Promise<PcmCaptu
         } catch {
           // ignore
         }
-        chunksL = [];
-        chunksR = [];
+        chunks = [];
       },
     };
   } catch {

@@ -12,15 +12,14 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
           name: 'DOVEXIO BY D.VORTEXX — Record. Mix. Master.',
           short_name: 'DOVEXIO',
           description:
-            'Industry-standard browser and installable music production studio with multi-track recording, drum sequencer, synth, mixer, vocal tuning, and WAV export.',
-          theme_color: '#0D0F12',
-          background_color: '#0D0F12',
+            'Offline browser and installable music production studio with clean raw vocal recording, studio presets, drum sequencer, synth, mixer, vocal tuning, offline DSP mastering, and 24-bit WAV export.',
+          theme_color: '#0B0D12',
+          background_color: '#0B0D12',
           display: 'standalone',
           orientation: 'any',
           start_url: '/',
@@ -47,7 +46,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,webp,svg,woff,woff2}'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [

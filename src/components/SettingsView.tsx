@@ -25,6 +25,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
   const [outputs, setOutputs] = useState<MediaDeviceInfo[]>([]);
   const [refreshing, setRefreshing] = useState(false);
   const [dryLossless, setDryLossless] = useState(() => audioEngine.getRecordDryLossless());
+  const [micProfile, setMicProfile] = useState<'clean_voice' | 'headphones_clean' | 'studio_raw'>(() =>
+    audioEngine.getMicProfile()
+  );
+  const [micInputGain, setMicInputGain] = useState(() => audioEngine.getMicInputGain());
   const [latencyMs, setLatencyMs] = useState(() => audioEngine.getMicLatencyOffsetMs());
   const [storageInfo, setStorageInfo] = useState<{ usedMb: string; quotaMb: string } | null>(null);
 
@@ -135,6 +139,88 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-[#303542]/70">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[#303542] bg-[#0B0D12] p-3">
+              <div>
+                <div className="text-xs font-semibold text-[#F1F3F9]">
+                  Microphone Mode
+                </div>
+                <div className="text-[11px] text-[#9299AB]">
+                  Phone cuts speaker echo &amp; hiss. Headphones removes hiss with zero echo artifacts. Studio Raw is pure bypass for XLR/USB mics.
+                </div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMicProfile('clean_voice');
+                    void audioEngine.setMicProfile('clean_voice');
+                  }}
+                  className={`rounded-lg px-2 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    micProfile === 'clean_voice'
+                      ? 'bg-[#22C55E]/20 text-[#22C55E] border border-[#22C55E]/50'
+                      : 'bg-[#20242F] text-[#9299AB] border border-[#303542]'
+                  }`}
+                >
+                  Phone
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMicProfile('headphones_clean');
+                    void audioEngine.setMicProfile('headphones_clean');
+                  }}
+                  className={`rounded-lg px-2 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    micProfile === 'headphones_clean'
+                      ? 'bg-[#22C55E]/20 text-[#22C55E] border border-[#22C55E]/50'
+                      : 'bg-[#20242F] text-[#9299AB] border border-[#303542]'
+                  }`}
+                >
+                  Headphones
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMicProfile('studio_raw');
+                    void audioEngine.setMicProfile('studio_raw');
+                  }}
+                  className={`rounded-lg px-2 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    micProfile === 'studio_raw'
+                      ? 'bg-[#3B82F6]/20 text-[#60A5FA] border border-[#3B82F6]/50'
+                      : 'bg-[#20242F] text-[#9299AB] border border-[#303542]'
+                  }`}
+                >
+                  Studio Raw
+                </button>
+              </div>
+            </div>
+
+            <label className="block space-y-1.5 rounded-xl border border-[#303542] bg-[#0B0D12] p-3">
+              <div className="flex justify-between text-xs">
+                <span className="font-semibold text-[#F1F3F9]">Mic Input Level</span>
+                <span className="font-mono text-[#22C55E] tabular-nums">
+                  {Math.round(micInputGain * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0.25}
+                max={2.0}
+                step={0.05}
+                value={micInputGain}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  setMicInputGain(v);
+                  audioEngine.setMicInputGain(v);
+                }}
+                className="studio-slider w-full"
+              />
+              <div className="text-[10px] text-[#646D82]">
+                Lower if loud singing sounds distorted; raise for quiet phone mics.
+              </div>
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="flex items-center justify-between gap-3 rounded-xl border border-[#303542] bg-[#0B0D12] p-3">
               <div>
                 <div className="text-xs font-semibold text-[#F1F3F9]">
@@ -169,7 +255,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
               <input
                 type="range"
                 min={0}
-                max={250}
+                max={180}
                 step={2}
                 value={latencyMs}
                 onChange={(e) => {

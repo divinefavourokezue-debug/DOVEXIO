@@ -25,7 +25,7 @@ export const StemlineLogo: React.FC<StemlineLogoProps> = ({ size = 'md', classNa
         </div>
       ) : (
         <img
-          src="/assets/aistudio/Glossy_Music_Media_Emblem_509ff0f2.png"
+          src="/assets/emblem.webp"
           alt="DOVEXIO BY D.VORTEXX logo"
           referrerPolicy="no-referrer"
           onError={() => setImgError(true)}

@@ -120,12 +120,17 @@ export function createTrack(type: Track['type'], name: string, colorIndex = 0): 
   } else if (type === 'synth') {
     base.synth = { ...SYNTH_PRESETS.analog_keys.settings };
   } else if (type === 'vocal') {
-    const preset = VOCAL_PRESETS.studio_warm;
+    const preset = VOCAL_PRESETS.raw_clean;
     base.eq = { ...preset.eq };
     base.comp = { ...preset.comp };
     base.gate = { enabled: false, thresholdDb: -52, releaseMs: 220 };
-    base.reverbSend = preset.reverbSend;
-    base.delaySend = preset.delaySend;
+    base.fx = { saturation: 0, chorus: 0, lofiTone: 0 };
+    base.fxChain = [];
+    base.fxAllBypassed = true;
+    base.fxPresetId = 'vox_raw_clean';
+    base.fxPresetName = 'Raw Voice';
+    base.reverbSend = 0;
+    base.delaySend = 0;
     base.vocal = { ...preset.vocal };
   }
   return base;
@@ -173,7 +178,7 @@ export const PROJECT_TEMPLATES: ProjectTemplateMeta[] = [
     key: 'Eb Major',
     rootKey: 'Eb',
     scale: 'major',
-    description: 'Beat stem lane alongside armed Lead + Double vocal tracks with live AutoPitch.',
+    description: 'Beat stem lane alongside armed Lead + Double vocal tracks starting in pure Raw Voice mode.',
     accentColor: '#EF4444',
   },
   {
@@ -686,11 +691,6 @@ export function createProjectFromTemplate(templateId: TemplateId, customName?: s
     const vocal: Track = {
       ...createTrack('vocal', 'Vocal Lead', 1),
       volumeDb: 0,
-      eq: { ...VOCAL_PRESETS.radio_rap.eq },
-      comp: { ...VOCAL_PRESETS.radio_rap.comp },
-      reverbSend: VOCAL_PRESETS.radio_rap.reverbSend,
-      delaySend: VOCAL_PRESETS.radio_rap.delaySend,
-      vocal: { ...VOCAL_PRESETS.radio_rap.vocal },
       armed: true,
     };
 

@@ -510,11 +510,11 @@ export interface VocalPresetBundle {
 
 export const VOCAL_PRESETS: Record<VocalPresetId, VocalPresetBundle> = {
   raw_clean: {
-    label: 'Raw Clean',
-    description: 'Transparent room capture with subtle low-cut cleanup.',
-    eq: { lowGain: 0, midGain: 0, midFreq: 1800, highGain: 0.5, highPassFreq: 80 },
-    comp: { enabled: false, threshold: -18, ratio: 2, attack: 0.015, release: 0.16 },
-    reverbSend: 0.05,
+    label: 'Raw Voice',
+    description: 'Pure uncolored dry microphone capture with zero effects or processing.',
+    eq: { lowGain: 0, midGain: 0, midFreq: 1800, highGain: 0, highPassFreq: 20 },
+    comp: { enabled: false, threshold: 0, ratio: 1, attack: 0.015, release: 0.16 },
+    reverbSend: 0,
     delaySend: 0,
     vocal: {
       presetId: 'raw_clean',
@@ -522,7 +522,7 @@ export const VOCAL_PRESETS: Record<VocalPresetId, VocalPresetBundle> = {
       pitchCorrectEnabled: false,
       retuneSpeed: 0.55,
       humanize: 0.5,
-      pitchMix: 0.85,
+      pitchMix: 0,
       doubler: 0,
       deEssFreq: 6800,
       deEssGain: 0,

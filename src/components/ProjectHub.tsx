@@ -31,13 +31,13 @@ import { audioEngine } from '../lib/audioEngine';
 import { rootKeyToSemitone } from '../lib/musicTheory';
 import { PWAInstallButton } from './PWAInstallButton';
 import { StemlineLogo } from './StemlineLogo';
-import beatsTemplateImg from '../assets/images/studio_template_beats_1798327036595.jpg';
-import vocalTemplateImg from '../assets/images/studio_template_vocal_1798327036514.jpg';
-import masteringTemplateImg from '../assets/images/studio_template_mastering_1798327036473.jpg';
+import beatsTemplateImg from '../assets/images/studio_template_beats.webp';
+import vocalTemplateImg from '../assets/images/studio_template_vocal.webp';
+import masteringTemplateImg from '../assets/images/studio_template_mastering.webp';
 
-const HOME_WALLPAPER_IMG = '/assets/aistudio/image_d2451059.png';
-const SECTION_STUDIO_IMG = '/assets/aistudio/image_c32f847a.png';
-const heroStudioImg = '/assets/aistudio/Neon_Music_Production_Studio_7e293fbe.png';
+const HOME_WALLPAPER_IMG = '/assets/home-wallpaper.webp';
+const SECTION_STUDIO_IMG = '/assets/section-studio.webp';
+const heroStudioImg = '/assets/hero-studio.webp';
 
 const TEMPLATE_COVER_IMAGES: Record<string, string> = {
   blank: masteringTemplateImg,

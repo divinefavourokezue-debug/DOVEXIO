@@ -526,6 +526,43 @@ export const PresetLibraryDrawer: React.FC<PresetLibraryDrawerProps> = ({
         </div>
       )}
 
+      {/* Quick 1-Tap Raw Voice Reset (sing raw first, add preset anytime) */}
+      {selectedTrack && (selectedTrack.type === 'vocal' || selectedTrack.type === 'audio') && onUpdateTrack && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#303542] bg-[#0B0D12] px-3 py-2">
+          <div className="min-w-0">
+            <div className="text-[11px] font-semibold text-[#F1F3F9] truncate">
+              {selectedTrack.fxAllBypassed || selectedTrack.fxPresetId === 'vox_raw_clean'
+                ? 'Raw Voice Active (No FX)'
+                : `Active: ${selectedTrack.fxPresetName?.replace(/\s*\*$/, '') || 'Custom Preset'}`}
+            </div>
+            <div className="text-[10px] text-[#646D82]">
+              Record clean raw vocals first or tap any preset below.
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateTrack(selectedTrack.id, {
+                fxAllBypassed: true,
+                fxPresetId: 'vox_raw_clean',
+                fxPresetName: 'Raw Voice',
+                reverbSend: 0,
+                delaySend: 0,
+              })
+            }
+            className={`h-8 shrink-0 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+              selectedTrack.fxAllBypassed || selectedTrack.fxPresetId === 'vox_raw_clean'
+                ? 'border-[#22C55E]/60 bg-[#22C55E]/15 text-[#22C55E]'
+                : 'border-[#303542] bg-[#151821] text-[#F1F3F9] hover:border-[#22C55E]/60 hover:text-[#22C55E]'
+            }`}
+          >
+            {selectedTrack.fxAllBypassed || selectedTrack.fxPresetId === 'vox_raw_clean'
+              ? 'Raw Voice ✓'
+              : 'Use Raw Voice'}
+          </button>
+        </div>
+      )}
+
       {/* Main Suite Tabs */}
       <div className="flex shrink-0 items-center gap-1.5 sm:gap-1 overflow-x-auto border-b border-[#303542] bg-[#0B0D12] px-3 py-2 sm:px-2.5 sm:py-1.5 studio-scroll snap-x">
         {SUITE_TABS.map((t) => (

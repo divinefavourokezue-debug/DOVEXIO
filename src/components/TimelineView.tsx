@@ -299,7 +299,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
         }
       }
 
-      // Live real-time waveform capture while recording (16 crisp lines per beat)
+      // Live real-time waveform capture while recording (16 crisp lines per beat, throttled UI updates)
       if (isRecording) {
         const recBeats = Math.max(0, beat - recordStartBeat);
         const stepBeat = 0.0625;
@@ -310,7 +310,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
           while (arr.length < slot) arr.push(arr[arr.length - 1] ?? 0.04);
           arr[slot] = level;
           lastRecSampleBeatRef.current = slot * stepBeat;
-          if (arr.length % 2 === 0 || arr.length < 24) {
+          if (arr.length % 4 === 0 || arr.length === 1) {
             setLiveRecPeaks([...arr]);
           }
         }
@@ -1813,25 +1813,55 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Single clean Effects & Preset trigger */}
-                    {(track.type === 'vocal' || track.type === 'audio') && onOpenTrackFx && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onSelectTrack(track.id);
-                          onOpenTrackFx(track);
-                        }}
-                        className="flex h-6 w-full items-center justify-between gap-1 rounded-md border border-[#303542] bg-[#0B0D12] px-2 text-[10px] font-medium text-[#60A5FA] hover:border-[#3B82F6] hover:text-[#F1F3F9] transition-colors"
-                      >
-                        <span className="truncate">
-                          {track.fxPresetName
-                            ? track.fxPresetName.replace(/\s*\*$/, '')
-                            : 'Add Effects / Reverb'}
-                        </span>
-                        <span className="shrink-0 font-semibold text-[#9299AB]">FX</span>
-                      </button>
-                    )}
+                    {/* Single clean Raw Voice / Effects & Preset trigger */}
+                    {(track.type === 'vocal' || track.type === 'audio') && onOpenTrackFx && (() => {
+                      const isRaw =
+                        Boolean(track.fxAllBypassed) ||
+                        track.fxPresetId === 'vox_raw_clean' ||
+                        (!track.fxPresetName && !track.fxChain?.length);
+                      const cleanName = track.fxPresetName
+                        ? track.fxPresetName.replace(/\s*\*$/, '')
+                        : '';
+                      return (
+                        <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSelectTrack(track.id);
+                              onOpenTrackFx(track);
+                            }}
+                            className={`flex h-6 min-w-0 flex-1 items-center justify-between gap-1 rounded-md border px-2 text-[10px] font-medium transition-colors ${
+                              isRaw
+                                ? 'border-[#303542] bg-[#0B0D12] text-[#9299AB] hover:border-[#3B82F6] hover:text-[#F1F3F9]'
+                                : 'border-[#3B82F6]/45 bg-[#3B82F6]/12 text-[#60A5FA] hover:border-[#3B82F6] hover:text-[#F1F3F9]'
+                            }`}
+                          >
+                            <span className="truncate">
+                              {isRaw ? 'Raw Voice · + Preset' : cleanName || 'Preset Active'}
+                            </span>
+                            <span className="shrink-0 font-semibold text-[#9299AB]">
+                              {isRaw ? 'FX' : 'Edit'}
+                            </span>
+                          </button>
+                          {!isRaw && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateTrack(track.id, {
+                                  fxAllBypassed: true,
+                                  fxPresetId: 'vox_raw_clean',
+                                  fxPresetName: 'Raw Voice',
+                                })
+                              }
+                              className="flex h-6 shrink-0 items-center rounded-md border border-[#303542] bg-[#0B0D12] px-1.5 text-[9px] font-semibold text-[#9299AB] hover:border-[#22C55E]/60 hover:text-[#22C55E] transition-colors"
+                              title="Switch back to pure Raw Voice (No FX)"
+                            >
+                              Raw
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {/* Bottom Controls: Tactile M / S / R + Clean Volume */}
                     <div className="space-y-1">
@@ -2068,6 +2098,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                                 'fxMix' in preset && typeof preset.fxMix === 'number'
                                   ? preset.fxMix
                                   : undefined;
+                              const isRawPreset = preset.id === 'vox_raw_clean';
                               onSelectTrack(track.id);
                               onUpdateTrack(track.id, {
                                 eq: { ...preset.eq },
@@ -2082,13 +2113,17 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                                 ...(customPreset?.sidechain
                                   ? { sidechain: { ...customPreset.sidechain } }
                                   : {}),
-                                ...(presetChain ? { fxChain: presetChain } : {}),
+                                ...(isRawPreset
+                                  ? { fxChain: [] }
+                                  : presetChain
+                                    ? { fxChain: presetChain }
+                                    : {}),
                                 ...(presetMix !== undefined ? { fxMix: presetMix } : {}),
-                                fxAllBypassed: false,
+                                fxAllBypassed: isRawPreset,
                                 reverbSend: preset.reverbSend,
                                 delaySend: preset.delaySend,
                                 fxPresetId: preset.id,
-                                fxPresetName: preset.name,
+                                fxPresetName: isRawPreset ? 'Raw Voice' : preset.name,
                                 ...(track.type === 'vocal' && preset.vocal
                                   ? {
                                       vocal: {

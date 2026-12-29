@@ -68,6 +68,8 @@ interface TrackNodes {
   fxChainHandle: BuiltFxChain | null;
   fxChainSig: string;
   sidechainGain: GainNode;
+  rawBypassGain: GainNode;
+  fxBusGain: GainNode;
   pan: StereoPannerNode;
   fader: GainNode;
   reverbSend: GainNode;
@@ -185,6 +187,7 @@ class StudioAudioEngine {
   private masterMakeup: GainNode | null = null;
   private masterLimiter: DynamicsCompressorNode | null = null;
   private masterDspWorklet: AudioWorkletNode | null = null;
+  private masterDspReadyPromise: Promise<void> | null = null;
   private masterGrDb = 0;
   private masterOut: GainNode | null = null;
   private monitorMixGain: GainNode | null = null;
@@ -227,6 +230,7 @@ class StudioAudioEngine {
   private micSource: MediaStreamAudioSourceNode | null = null;
   private micWorklet: AudioWorkletNode | null = null;
   private micRecordDest: MediaStreamAudioDestinationNode | null = null;
+  private micSilentSink: GainNode | null = null;
   private pcmRecorder: PcmCaptureSession | null = null;
   private micAnalyser: AnalyserNode | null = null;
   private micMonitorGain: GainNode | null = null;
@@ -239,11 +243,37 @@ class StudioAudioEngine {
   private micActive = false;
   private micTargetTrackId: string | null = null;
   private recordDryLossless = true;
+  private micProfile: 'clean_voice' | 'headphones_clean' | 'studio_raw' = (() => {
+    try {
+      const saved = window.localStorage.getItem('dovexio.micProfile.v1');
+      if (saved === 'studio_raw' || saved === 'headphones_clean' || saved === 'clean_voice') {
+        return saved;
+      }
+      return 'clean_voice';
+    } catch {
+      return 'clean_voice';
+    }
+  })();
+  private micInputGain = (() => {
+    try {
+      const saved = window.localStorage.getItem('dovexio.micInputGain.v1');
+      const parsed = saved ? Number(saved) : 1;
+      return Number.isFinite(parsed) ? Math.max(0.25, Math.min(2.0, parsed)) : 1;
+    } catch {
+      return 1;
+    }
+  })();
+  private lastTakeClipped = false;
+  private lastPitchDetectAt = 0;
+  private cachedDetectedFreq: number | null = null;
+  private cachedDetectedNote: string | null = null;
+  private cachedTargetNote: string | null = null;
+  private cachedCentsOff = 0;
   private micLatencyOffsetMs = (() => {
     try {
       const saved = window.localStorage.getItem('stemline.micLatencyMs.v1');
       const parsed = saved ? Number(saved) : 0;
-      return Number.isFinite(parsed) ? Math.max(0, Math.min(250, parsed)) : 0;
+      return Number.isFinite(parsed) ? Math.max(0, Math.min(180, parsed)) : 0;
     } catch {
       return 0;
     }
@@ -259,13 +289,17 @@ class StudioAudioEngine {
   public async ensureContext(): Promise<AudioContext> {
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      this.ctx = new AudioCtx({ latencyHint: 'balanced' });
+      // 'playback' gives a larger, glitch-free hardware buffer on phones & laptops during recording
+      this.ctx = new AudioCtx({ latencyHint: 'playback' });
       this.setupMasterGraph(this.ctx);
     }
     if (this.ctx.state === 'suspended') {
       await this.ctx.resume();
     }
     await ensureVocalWorkletModule(this.ctx);
+    if (this.masterDspReadyPromise) {
+      await this.masterDspReadyPromise;
+    }
     this.ensureTrackGatesAttached();
     if (this.project) {
       this.syncProject(this.project);
@@ -357,7 +391,7 @@ class StudioAudioEngine {
 
     this.masterWarmth = ctx.createWaveShaper();
     this.masterWarmth.curve = createSaturationCurve(0.12);
-    this.masterWarmth.oversample = '4x';
+    this.masterWarmth.oversample = '2x';
 
     this.masterMakeup = ctx.createGain();
 
@@ -470,23 +504,27 @@ class StudioAudioEngine {
       .connect(this.masterLimiter)
       .connect(this.masterOut);
 
-    // Upgrade master finalizer asynchronously to AudioWorklet Mid/Side imager + 5ms lookahead brickwall limiter
-    void createMasterDspWorkletNode(ctx, (grDb) => {
+    // Upgrade master finalizer asynchronously and await it in ensureContext() so it NEVER hot-swaps mid-recording
+    this.masterDspReadyPromise = createMasterDspWorkletNode(ctx, (grDb) => {
       this.masterGrDb = grDb;
-    }).then((node) => {
-      if (!node || !this.masterMakeup || !this.masterLimiter || !this.masterOut) return;
-      this.masterDspWorklet = node;
-      try {
-        this.masterMakeup.disconnect(this.masterLimiter);
-        this.masterLimiter.disconnect(this.masterOut);
-      } catch {
-        // Ignore if already disconnected
-      }
-      this.masterMakeup.connect(node).connect(this.masterOut);
-      if (this.project) {
-        this.applyMasterSettings(this.project.master, this.project.bpm);
-      }
-    });
+    })
+      .then((node) => {
+        if (!node || !this.masterMakeup || !this.masterLimiter || !this.masterOut) return;
+        this.masterDspWorklet = node;
+        try {
+          this.masterMakeup.disconnect(this.masterLimiter);
+          this.masterLimiter.disconnect(this.masterOut);
+        } catch {
+          // Ignore if already disconnected
+        }
+        this.masterMakeup.connect(node).connect(this.masterOut);
+        if (this.project) {
+          this.applyMasterSettings(this.project.master, this.project.bpm);
+        }
+      })
+      .catch(() => {
+        // Fallback smoothly to Web Audio limiter node
+      });
 
     // Control-room monitor bus (MONO sum check, DIM -12dB, Reference Track A/B)
     // Meters stay tapped pre-monitor on masterOut so LUFS/Peak/Phase readouts reflect true stereo export.
@@ -668,7 +706,7 @@ class StudioAudioEngine {
 
     const drive = ctx.createWaveShaper();
     drive.curve = createSaturationCurve(0);
-    drive.oversample = '2x';
+    drive.oversample = 'none';
 
     const lofiFilter = ctx.createBiquadFilter();
     lofiFilter.type = 'lowpass';
@@ -753,9 +791,18 @@ class StudioAudioEngine {
     const fxChainOut = ctx.createGain();
     fxChainIn.connect(fxChainOut);
 
-    // Center direct vocal -> modular 42-FX DSP chain -> sidechain -> pan -> fader
+    // True zero-latency direct raw voice path vs processed FX bus
+    const rawBypassGain = ctx.createGain();
+    rawBypassGain.gain.value = track.fxAllBypassed ? 1 : 0;
+    const fxBusGain = ctx.createGain();
+    fxBusGain.gain.value = track.fxAllBypassed ? 0 : 1;
+
+    // Direct untouched path (skips HPF, gate, EQ, comp, drive, chorus, FX chain completely)
+    input.connect(rawBypassGain).connect(pan);
+
+    // Center direct vocal -> modular 42-FX DSP chain -> sidechain -> fxBusGain -> pan -> fader
     compTrim.connect(fxChainIn);
-    fxChainOut.connect(sidechainGain).connect(pan).connect(fader);
+    fxChainOut.connect(sidechainGain).connect(fxBusGain).connect(pan).connect(fader);
 
     // Parallel post-comp stereo chorus/doubler -> fxChainIn
     compTrim.connect(chorusHp);
@@ -792,6 +839,8 @@ class StudioAudioEngine {
       fxChainHandle: null,
       fxChainSig: 'BYPASSED',
       sidechainGain,
+      rawBypassGain,
+      fxBusGain,
       pan,
       fader,
       reverbSend,
@@ -831,6 +880,9 @@ class StudioAudioEngine {
       if (!nodes) continue;
 
       const allOff = Boolean(track.fxAllBypassed);
+      // Smoothly crossfade between pure direct Raw Voice wire & full FX processing bus
+      nodes.rawBypassGain.gain.setTargetAtTime(allOff ? 1 : 0, now, 0.015);
+      nodes.fxBusGain.gain.setTargetAtTime(allOff ? 0 : 1, now, 0.015);
       const gateOff = allOff || Boolean(track.fxBypass?.gate);
       const eqOff = allOff || Boolean(track.fxBypass?.eq);
       const compOff = allOff || Boolean(track.fxBypass?.comp);
@@ -865,6 +917,7 @@ class StudioAudioEngine {
       if (Math.abs(nextDrive - nodes.lastDriveAmount) > 0.002) {
         nodes.lastDriveAmount = nextDrive;
         nodes.drive.curve = createSaturationCurve(nextDrive);
+        nodes.drive.oversample = nextDrive > 0.02 ? '2x' : 'none';
       }
 
       const lofi = colorOff ? 0 : track.fx?.lofiTone ?? 0;
@@ -1547,23 +1600,34 @@ class StudioAudioEngine {
       return;
     }
 
+    const isEchoCancel = this.micProfile === 'clean_voice';
+    const isNoiseSuppress =
+      this.micProfile === 'clean_voice' || this.micProfile === 'headphones_clean';
     const audioConstraints: MediaTrackConstraints = {
-      echoCancellation: false,
-      noiseSuppression: false,
+      channelCount: { ideal: 1 },
+      echoCancellation: isEchoCancel,
+      noiseSuppression: isNoiseSuppress,
       autoGainControl: false,
       ...(desiredId ? { deviceId: { exact: desiredId } } : {}),
     };
 
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: audioConstraints,
-    });
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+    } catch {
+      // Fallback for older devices/browsers that reject strict ideal/exact constraints
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: desiredId ? { deviceId: { exact: desiredId } } : true,
+      });
+    }
+
     this.micStream = stream;
     this.micSource = ctx.createMediaStreamSource(stream);
     this.micAnalyser = ctx.createAnalyser();
     this.micAnalyser.fftSize = 2048;
     this.micData = new Float32Array(new ArrayBuffer(this.micAnalyser.fftSize * 4));
     this.micMonitorGain = ctx.createGain();
-    this.micMonitorGain.gain.value = this.monitorEnabled ? 0.75 : 0;
+    this.micMonitorGain.gain.value = this.monitorEnabled ? 0.65 : 0;
 
     // Attach real-time AudioWorklet processor for zero-jank Noise Gate + Live AutoPitch
     const rootKey = this.project?.rootKey ?? 'C';
@@ -1573,12 +1637,17 @@ class StudioAudioEngine {
     });
 
     // Attach lossless uncompressed PCM AudioWorklet recorder directly to raw micSource
-    // so takes are ALWAYS pure dry 24-bit WAV (non-destructive for re-tuning & preset changes)
+    // Wired to a 0-gain silent sink so iOS Safari & Android Chrome pull every block reliably
     this.pcmRecorder = await createPcmRecorderNode(ctx);
+    this.micSilentSink = ctx.createGain();
+    this.micSilentSink.gain.value = 0;
+    this.micSilentSink.connect(ctx.destination);
 
     this.micSource.connect(this.micAnalyser);
     if (this.pcmRecorder) {
+      this.pcmRecorder.setInputGain(this.micInputGain);
       this.micSource.connect(this.pcmRecorder.node);
+      this.pcmRecorder.node.connect(this.micSilentSink);
     }
     if (this.micWorklet) {
       this.micSource.connect(this.micWorklet);
@@ -1633,23 +1702,29 @@ class StudioAudioEngine {
     this.micWorklet?.disconnect();
     this.micMonitorGain?.disconnect();
     this.micRecordDest?.disconnect();
+    this.micSilentSink?.disconnect();
     this.pcmRecorder?.dispose();
     this.micSource = null;
     this.micWorklet = null;
     this.micRecordDest = null;
+    this.micSilentSink = null;
     this.pcmRecorder = null;
     this.micAnalyser = null;
     this.micMonitorGain = null;
     this.micTargetTrackId = null;
     this.liveGateOpen = true;
     this.micActive = false;
+    this.cachedDetectedFreq = null;
+    this.cachedDetectedNote = null;
+    this.cachedTargetNote = null;
+    this.cachedCentsOff = 0;
   }
 
   public getSystemLatencyMs(): number {
     if (!this.ctx) return 0;
     const base = (this.ctx.baseLatency ?? 0) * 1000;
     const out = (this.ctx.outputLatency ?? 0) * 1000;
-    return Math.round(base + out);
+    return Math.round(Math.min(180, base + out));
   }
 
   public getMicLatencyOffsetMs(): number {
@@ -1657,12 +1732,51 @@ class StudioAudioEngine {
   }
 
   public setMicLatencyOffsetMs(ms: number): void {
-    this.micLatencyOffsetMs = Math.max(0, Math.min(250, Math.round(ms)));
+    this.micLatencyOffsetMs = Math.max(0, Math.min(180, Math.round(ms)));
     try {
       window.localStorage.setItem('stemline.micLatencyMs.v1', String(this.micLatencyOffsetMs));
     } catch {
       // ignore storage errors
     }
+  }
+
+  public getMicProfile(): 'clean_voice' | 'headphones_clean' | 'studio_raw' {
+    return this.micProfile;
+  }
+
+  public async setMicProfile(
+    profile: 'clean_voice' | 'headphones_clean' | 'studio_raw'
+  ): Promise<void> {
+    this.micProfile = profile;
+    try {
+      window.localStorage.setItem('dovexio.micProfile.v1', profile);
+    } catch {
+      // ignore storage errors
+    }
+    if (this.micActive && !this.isRecording) {
+      const target = this.micTargetTrackId ?? undefined;
+      this.disableMicrophone();
+      await this.enableMicrophone(target);
+    }
+  }
+
+  public getMicInputGain(): number {
+    return this.micInputGain;
+  }
+
+  public setMicInputGain(gain: number): void {
+    const clamped = Math.max(0.25, Math.min(2.0, gain));
+    this.micInputGain = clamped;
+    this.pcmRecorder?.setInputGain(clamped);
+    try {
+      window.localStorage.setItem('dovexio.micInputGain.v1', String(clamped));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  public getLastTakeClipped(): boolean {
+    return this.lastTakeClipped;
   }
 
   public isPcmLosslessActive(): boolean {
@@ -1680,7 +1794,7 @@ class StudioAudioEngine {
   public setMicMonitor(enabled: boolean): void {
     this.monitorEnabled = enabled;
     if (this.micMonitorGain && this.ctx) {
-      this.micMonitorGain.gain.setTargetAtTime(enabled ? 0.75 : 0, this.ctx.currentTime, 0.02);
+      this.micMonitorGain.gain.setTargetAtTime(enabled ? 0.65 : 0, this.ctx.currentTime, 0.02);
     }
   }
 
@@ -1748,19 +1862,21 @@ class StudioAudioEngine {
     };
     this.mediaRecorder = recorder;
     this.isRecording = true;
-    recorder.start(100);
+    // Larger 500ms slices avoid Opus frame-boundary clicks/crackles on mobile browsers
+    recorder.start(500);
   }
 
-  public async stopRecording(): Promise<{ blob: Blob; buffer: AudioBuffer } | null> {
+  public async stopRecording(): Promise<{ blob: Blob; buffer: AudioBuffer; clipped?: boolean } | null> {
     if (!this.isRecording) return null;
 
     if (!this.mediaRecorder && this.pcmRecorder && this.ctx) {
       this.isRecording = false;
       const totalTrimMs = this.getSystemLatencyMs() + this.micLatencyOffsetMs;
-      const buffer = await this.pcmRecorder.stopAndBuildBuffer(this.ctx, totalTrimMs);
-      if (!buffer) return null;
-      const blob = encodeAudioBufferToWav(buffer, 24);
-      return { blob, buffer };
+      const result = await this.pcmRecorder.stopAndBuildBuffer(this.ctx, totalTrimMs);
+      if (!result) return null;
+      this.lastTakeClipped = result.clipped;
+      const blob = encodeAudioBufferToWav(result.buffer, 24);
+      return { blob, buffer: result.buffer, clipped: result.clipped };
     }
 
     if (!this.mediaRecorder) return null;
@@ -1777,10 +1893,11 @@ class StudioAudioEngine {
 
     this.mediaRecorder = null;
     this.recordedChunks = [];
+    this.lastTakeClipped = false;
     if (blob.size === 0) return null;
 
     const buffer = await this.decodeBlob(blob);
-    return { blob, buffer };
+    return { blob, buffer, clipped: false };
   }
 
   public getIsRecording(): boolean {
@@ -1854,12 +1971,12 @@ class StudioAudioEngine {
       this.masterFreqAnalyser.getFloatFrequencyData(this.masterFreqData);
     }
 
-    // Mic level & vocal pitch detection
+    // Mic level & throttled vocal pitch detection (~10 Hz instead of 60 Hz so recording never starves CPU)
     let micLevel = 0;
-    let detectedFreq: number | null = null;
-    let detectedNote: string | null = null;
-    let targetNote: string | null = null;
-    let centsOff = 0;
+    let detectedFreq: number | null = this.cachedDetectedFreq;
+    let detectedNote: string | null = this.cachedDetectedNote;
+    let targetNote: string | null = this.cachedTargetNote;
+    let centsOff = this.cachedCentsOff;
 
     if (this.micAnalyser && this.micData && this.ctx) {
       this.micAnalyser.getFloatTimeDomainData(this.micData);
@@ -1868,14 +1985,38 @@ class StudioAudioEngine {
         sum += this.micData[i] * this.micData[i];
       }
       micLevel = Math.min(1, Math.sqrt(sum / this.micData.length) * 4);
-      detectedFreq = detectPitchHz(this.micData, this.ctx.sampleRate);
-      if (detectedFreq) {
-        const midiFloat = freqToMidi(detectedFreq);
-        detectedNote = midiToNoteName(midiFloat);
-        const snapped = snapMidiToScale(midiFloat, rootKey, scale);
-        targetNote = midiToNoteName(snapped.targetMidi);
-        centsOff = snapped.centsOff;
+      const nowMs = performance.now();
+      if (nowMs - this.lastPitchDetectAt >= 100) {
+        this.lastPitchDetectAt = nowMs;
+        if (micLevel > 0.04) {
+          detectedFreq = detectPitchHz(this.micData, this.ctx.sampleRate);
+          if (detectedFreq) {
+            const midiFloat = freqToMidi(detectedFreq);
+            detectedNote = midiToNoteName(midiFloat);
+            const snapped = snapMidiToScale(midiFloat, rootKey, scale);
+            targetNote = midiToNoteName(snapped.targetMidi);
+            centsOff = snapped.centsOff;
+          } else {
+            detectedNote = null;
+            targetNote = null;
+            centsOff = 0;
+          }
+        } else {
+          detectedFreq = null;
+          detectedNote = null;
+          targetNote = null;
+          centsOff = 0;
+        }
+        this.cachedDetectedFreq = detectedFreq;
+        this.cachedDetectedNote = detectedNote;
+        this.cachedTargetNote = targetNote;
+        this.cachedCentsOff = centsOff;
       }
+    } else {
+      detectedFreq = null;
+      detectedNote = null;
+      targetNote = null;
+      centsOff = 0;
     }
 
     const limiterGrDb = this.masterDspWorklet

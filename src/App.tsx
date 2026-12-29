@@ -724,7 +724,11 @@ export default function App() {
           ),
         }));
         setRecordTargetTrackIdState(null);
-        showToast('Recording saved to timeline.');
+        showToast(
+          res.clipped
+            ? 'Recording saved! Tip: Lower Mic Level slightly for an even cleaner voice.'
+            : 'Clean recording saved to timeline.'
+        );
       } catch (err) {
         setIsRecording(false);
         setRecordTargetTrackIdState(null);
@@ -1573,6 +1577,7 @@ export default function App() {
           : undefined;
       const presetMix =
         'fxMix' in preset && typeof preset.fxMix === 'number' ? preset.fxMix : undefined;
+      const isRawPreset = preset.id === 'vox_raw_clean';
       handleUpdateTrack(selectedTrack.id, {
         eq: { ...preset.eq },
         comp: { ...preset.comp },
@@ -1580,13 +1585,17 @@ export default function App() {
         fxBypass: presetBypass,
         ...(presetGate ? { gate: presetGate } : {}),
         ...(presetSc ? { sidechain: presetSc } : {}),
-        ...(presetChain ? { fxChain: presetChain } : {}),
+        ...(isRawPreset
+          ? { fxChain: [] }
+          : presetChain
+            ? { fxChain: presetChain }
+            : {}),
         ...(presetMix !== undefined ? { fxMix: presetMix } : {}),
-        fxAllBypassed: false,
+        fxAllBypassed: isRawPreset,
         reverbSend: preset.reverbSend,
         delaySend: preset.delaySend,
         fxPresetId: preset.id,
-        fxPresetName: preset.name,
+        fxPresetName: isRawPreset ? 'Raw Voice' : preset.name,
         ...(selectedTrack.type === 'vocal' && preset.vocal
           ? {
               vocal: {

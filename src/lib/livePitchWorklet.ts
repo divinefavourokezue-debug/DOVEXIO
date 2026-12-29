@@ -72,6 +72,17 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
     this.phase = 0;
     this.reportedCount = 0;
 
+    // Cached AudioParam coefficients to avoid Math.pow/Math.exp on every 128-sample block
+    this.cachedGateThreshDb = -999;
+    this.cachedOpenThreshLin = 0.0025;
+    this.cachedCloseThreshLin = 0.00125;
+    this.cachedGateReleaseMs = -1;
+    this.cachedReleaseCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.22));
+    this.attackCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.005));
+    this.envCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.015));
+    this.engageAlpha = Math.exp(-1 / Math.max(1, sampleRate * 0.025));
+    this.holdMax = Math.floor(sampleRate * 0.11);
+
     this.port.onmessage = (ev) => {
       if (ev.data && Array.isArray(ev.data.scaleClasses) && ev.data.scaleClasses.length > 0) {
         this.scaleClasses = ev.data.scaleClasses;
@@ -217,21 +228,45 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
     const blockLen = inCh.length;
 
     const gateEnabled = parameters.gateEnabled[0] >= 0.5;
-    const gateThreshDb = parameters.gateThresholdDb[0];
-    const openThreshLin = Math.pow(10, gateThreshDb / 20);
-    const closeThreshLin = openThreshLin * 0.5; // ~6 dB hysteresis prevents choppy chatter
-    const gateReleaseMs = parameters.gateReleaseMs[0];
     const pitchEnabled = parameters.pitchEnabled[0] >= 0.5;
+
+    // Zero-overhead clean bypass fast path when both Gate & Live AutoPitch are off
+    if (!gateEnabled && !pitchEnabled) {
+      this.gateIsOpen = true;
+      this.gateGain = 1.0;
+      this.currentRatio = 1.0;
+      this.targetRatio = 1.0;
+      this.shiftEngage = 0.0;
+      this.lastSnappedMidi = -999;
+      outL.set(inCh);
+      if (outR) outR.set(inCh);
+      return true;
+    }
+
+    const gateThreshDb = parameters.gateThresholdDb[0];
+    if (gateThreshDb !== this.cachedGateThreshDb) {
+      this.cachedGateThreshDb = gateThreshDb;
+      this.cachedOpenThreshLin = Math.pow(10, gateThreshDb / 20);
+      this.cachedCloseThreshLin = this.cachedOpenThreshLin * 0.5;
+    }
+    const gateReleaseMs = parameters.gateReleaseMs[0];
+    if (gateReleaseMs !== this.cachedGateReleaseMs) {
+      this.cachedGateReleaseMs = gateReleaseMs;
+      this.cachedReleaseCoeff = Math.exp(-1 / Math.max(1, (sampleRate * gateReleaseMs) / 1000));
+    }
+
+    const openThreshLin = this.cachedOpenThreshLin;
+    const closeThreshLin = this.cachedCloseThreshLin;
     const retuneSpeed = parameters.retuneSpeed[0];
     const pitchMix = parameters.pitchMix[0];
 
-    const attackCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.005));
-    const releaseCoeff = Math.exp(-1 / Math.max(1, (sampleRate * gateReleaseMs) / 1000));
-    const envCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.015));
-    const holdMax = Math.floor(sampleRate * 0.11);
+    const attackCoeff = this.attackCoeff;
+    const releaseCoeff = this.cachedReleaseCoeff;
+    const envCoeff = this.envCoeff;
+    const holdMax = this.holdMax;
 
     const ratioAlpha = 0.002 + (1 - retuneSpeed) * 0.032;
-    const engageAlpha = Math.exp(-1 / Math.max(1, sampleRate * 0.025));
+    const engageAlpha = this.engageAlpha;
     const dryDelay = 32 + 0.5 * this.grainSize;
 
     for (let i = 0; i < blockLen; i++) {
@@ -377,9 +412,9 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
         this.lastSnappedMidi = -999;
       }
 
-      if (x > 1) x = 1;
-      else if (x < -1) x = -1;
-      else if (!Number.isFinite(x)) x = 0;
+      if (!Number.isFinite(x)) x = 0;
+      else if (x > 0.92) x = 0.92 + 0.075 * Math.tanh((x - 0.92) * 8.0);
+      else if (x < -0.92) x = -0.92 - 0.075 * Math.tanh((-x - 0.92) * 8.0);
 
       this.writePos = (this.writePos + 1) & this.ringMask;
       outL[i] = x;
