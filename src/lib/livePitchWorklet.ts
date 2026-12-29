@@ -1,17 +1,121 @@
 /**
- * Real-time AudioWorklet DSP for vocal tracking & playback:
+ * Real-time AudioWorklet DSP suite for sweet, smooth studio vocals:
  *  1. `StemlineVocalProcessor`: 48 Hz rumble blocker + smooth hysteresis downward expander/gate +
- *     2x-downsampled zero-allocation YIN CMND AutoPitch (8x lower CPU to prevent audio underruns),
- *     semitone boundary hysteresis, 42ms dual-head Hann granular shifter with cubic Hermite
- *     interpolation, and phase-aligned dry/wet blending (zero comb-filtering or zipper clicks).
- *  2. `StemlineTrackGateProcessor`: zero-latency playback/track downward expander & rumble guard
- *     with gentle hysteresis so soft vocal phrases never chop or crackle.
+ *     2x-downsampled zero-allocation YIN CMND pitch tracking with ZCR consonant guard +
+ *     even-period Pitch-Synchronous Overlap-Add (2*m*T0 Hann grains + cubic Hermite interpolation)
+ *     and comb-filter-free strength scaling.
+ *  2. `StemlineTrackAutoPitchProcessor`: Real-time playback & live-FX AutoPitch + Formant +
+ *     Stereo Pitched Harmony generator (Duet detune, 3rds, 5ths, ±Octaves, Chip/Gorgon shifts).
+ *  3. `StemlineDynamicDeEsserProcessor`: True dynamic sidechain sibilance controller that ducks
+ *     only sharp "S/SH/T" spikes while keeping vocal air wide open on vowels.
+ *  4. `StemlineTrackGateProcessor`: Zero-latency downward expander & rumble guard.
  */
 
 import { RootKey, ScaleType } from '../types/studio';
 import { getScalePitchClasses } from './musicTheory';
 
 const WORKLET_PROCESSOR_CODE = /* js */ `
+function yinDetect(buf, dsSr, maxLag, cmnd) {
+  const len = buf.length;
+  let rmsSq = 0;
+  let zcrCount = 0;
+  for (let i = 0; i < len; i++) {
+    const v = buf[i];
+    rmsSq += v * v;
+    if (i > 0 && (v >= 0) !== (buf[i - 1] >= 0)) zcrCount++;
+  }
+  const rms = Math.sqrt(rmsSq / len);
+  if (rms < 0.011) return null;
+
+  // Leave unvoiced sibilants & consonants ("s", "t", "f", "ch", breath) untouched for natural clarity
+  if (zcrCount / Math.max(1, len - 1) > 0.23) return null;
+
+  const minLag = Math.max(5, Math.floor(dsSr / 980));
+  if (maxLag <= minLag + 2) return null;
+
+  cmnd[0] = 1;
+  let runningSum = 0;
+  const limit = len - maxLag;
+
+  for (let tau = 1; tau <= maxLag; tau++) {
+    let sum = 0;
+    for (let j = 0; j < limit; j++) {
+      const d = buf[j] - buf[j + tau];
+      sum += d * d;
+    }
+    runningSum += sum;
+    cmnd[tau] = runningSum > 1e-8 ? (sum * tau) / runningSum : 1;
+  }
+
+  let tauEstimate = -1;
+  for (let tau = minLag; tau < maxLag; tau++) {
+    if (cmnd[tau] < 0.13) {
+      while (tau + 1 < maxLag && cmnd[tau + 1] < cmnd[tau]) tau++;
+      tauEstimate = tau;
+      break;
+    }
+  }
+
+  if (tauEstimate < 0) {
+    let minVal = 0.23;
+    for (let tau = minLag; tau < maxLag; tau++) {
+      if (cmnd[tau] < minVal) {
+        minVal = cmnd[tau];
+        tauEstimate = tau;
+      }
+    }
+  }
+  if (tauEstimate < 0) return null;
+
+  let betterTau = tauEstimate;
+  if (tauEstimate > 1 && tauEstimate < maxLag) {
+    const s0 = cmnd[tauEstimate - 1];
+    const s1 = cmnd[tauEstimate];
+    const s2 = cmnd[tauEstimate + 1];
+    const denom = 2 * (2 * s1 - s2 - s0);
+    if (Math.abs(denom) > 1e-6) {
+      betterTau = tauEstimate + (s2 - s0) / denom;
+    }
+  }
+  if (betterTau <= 0) return null;
+  return dsSr / betterTau;
+}
+
+function median3Val(a, b, c) {
+  if (a > b) {
+    if (b > c) return b;
+    return a > c ? c : a;
+  }
+  if (a > c) return a;
+  return b > c ? c : b;
+}
+
+function readRingCubicBuf(ring, ringSize, ringMask, pos) {
+  let p = pos % ringSize;
+  if (p < 0) p += ringSize;
+  const i1 = Math.floor(p) & ringMask;
+  const t = p - Math.floor(p);
+  const i0 = (i1 - 1) & ringMask;
+  const i2 = (i1 + 1) & ringMask;
+  const i3 = (i1 + 2) & ringMask;
+  const y0 = ring[i0];
+  const y1 = ring[i1];
+  const y2 = ring[i2];
+  const y3 = ring[i3];
+  const c0 = y1;
+  const c1 = 0.5 * (y2 - y0);
+  const c2 = y0 - 2.5 * y1 + 2 * y2 - 0.5 * y3;
+  const c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+  return ((c3 * t + c2) * t + c1) * t + c0;
+}
+
+function computeEvenPeriodGrainSize(freqHz, sr) {
+  const t0 = sr / Math.max(70, Math.min(920, freqHz || 190));
+  const targetWindow = sr * 0.026;
+  const evenPeriods = 2 * Math.max(1, Math.min(10, Math.round(targetWindow / (2 * t0))));
+  return Math.max(360, Math.min(2048, evenPeriods * t0));
+}
+
 class StemlineVocalProcessor extends AudioWorkletProcessor {
   static get parameterDescriptors() {
     return [
@@ -19,8 +123,8 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
       { name: 'gateThresholdDb', defaultValue: -52, minValue: -64, maxValue: -8, automationRate: 'k-rate' },
       { name: 'gateReleaseMs', defaultValue: 220, minValue: 20, maxValue: 500, automationRate: 'k-rate' },
       { name: 'pitchEnabled', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
-      { name: 'retuneSpeed', defaultValue: 0.45, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
-      { name: 'pitchMix', defaultValue: 0.75, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      { name: 'retuneSpeed', defaultValue: 0.25, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      { name: 'pitchMix', defaultValue: 0.85, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
     ];
   }
 
@@ -28,20 +132,16 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
     super();
     this.scaleClasses = [0, 2, 3, 5, 7, 8, 10];
 
-    // 48 Hz 1-pole DC / sub-rumble blocker state
     this.hpPrevX = 0;
     this.hpPrevY = 0;
     this.hpAlpha = Math.exp((-2 * Math.PI * 48) / sampleRate);
 
-    // Smooth downward expander / Noise Gate state
     this.envRms = 0;
     this.gateGain = 1;
     this.gateIsOpen = true;
     this.holdSamples = 0;
     this.lastGateOpen = true;
 
-    // Pre-allocated 2x-downsampled YIN pitch buffers (ZERO GC allocations inside process())
-    // Running YIN at half sample rate with a 512-sample hop cuts real-time audio-thread CPU ~8x
     this.detectSize = 1536;
     this.dsSize = 768;
     this.dsSr = sampleRate * 0.5;
@@ -52,27 +152,31 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
     this.detectIdx = 0;
     this.detectHop = 0;
 
-    // Median & semitone hysteresis stability state
     this.freqHist = [0, 0, 0];
     this.freqHistIdx = 0;
     this.lastValidMidi = 0;
     this.lastSnappedMidi = -999;
+    this.pendingJumpMidi = 0;
+    this.pendingJumpCount = 0;
+    this.isVoicedFrame = false;
     this.unvoicedHops = 999;
 
     this.currentRatio = 1;
     this.targetRatio = 1;
     this.shiftEngage = 0;
+    this.cachedRetuneSpeed = -1;
+    this.cachedRatioCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.018));
 
-    // Circular buffer for latency-matched dry & 42ms dual-head Hann cubic granular shifter
     this.ringSize = 8192;
     this.ringMask = this.ringSize - 1;
     this.ring = new Float32Array(this.ringSize);
     this.writePos = 0;
-    this.grainSize = Math.max(1024, Math.min(3072, Math.floor(sampleRate * 0.042)));
+    this.baseGrainSize = Math.max(768, Math.min(1800, Math.floor(sampleRate * 0.026)));
+    this.grainSize = this.baseGrainSize;
+    this.targetGrainSize = this.baseGrainSize;
     this.phase = 0;
     this.reportedCount = 0;
 
-    // Cached AudioParam coefficients to avoid Math.pow/Math.exp on every 128-sample block
     this.cachedGateThreshDb = -999;
     this.cachedOpenThreshLin = 0.0025;
     this.cachedCloseThreshLin = 0.00125;
@@ -80,7 +184,7 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
     this.cachedReleaseCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.22));
     this.attackCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.005));
     this.envCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.015));
-    this.engageAlpha = Math.exp(-1 / Math.max(1, sampleRate * 0.025));
+    this.engageAlpha = Math.exp(-1 / Math.max(1, sampleRate * 0.022));
     this.holdMax = Math.floor(sampleRate * 0.11);
 
     this.port.onmessage = (ev) => {
@@ -91,84 +195,7 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
     };
   }
 
-  detectPitchYin(buf) {
-    const len = buf.length;
-    let rmsSq = 0;
-    let zcrCount = 0;
-    for (let i = 0; i < len; i++) {
-      const v = buf[i];
-      rmsSq += v * v;
-      if (i > 0 && (v >= 0) !== (buf[i - 1] >= 0)) zcrCount++;
-    }
-    const rms = Math.sqrt(rmsSq / len);
-    if (rms < 0.012) return null;
-
-    // Bypass unvoiced sibilance & consonants ("s", "t", "f", breath)
-    if (zcrCount / Math.max(1, len - 1) > 0.28) return null;
-
-    const minLag = Math.max(6, Math.floor(this.dsSr / 1000));
-    const maxLag = this.maxLag;
-    if (maxLag <= minLag + 2) return null;
-
-    const cmnd = this.yinCmnd;
-    cmnd[0] = 1;
-    let runningSum = 0;
-    const limit = len - maxLag;
-
-    for (let tau = 1; tau <= maxLag; tau++) {
-      let sum = 0;
-      for (let j = 0; j < limit; j++) {
-        const d = buf[j] - buf[j + tau];
-        sum += d * d;
-      }
-      runningSum += sum;
-      cmnd[tau] = runningSum > 1e-8 ? (sum * tau) / runningSum : 1;
-    }
-
-    let tauEstimate = -1;
-    for (let tau = minLag; tau < maxLag; tau++) {
-      if (cmnd[tau] < 0.14) {
-        while (tau + 1 < maxLag && cmnd[tau + 1] < cmnd[tau]) tau++;
-        tauEstimate = tau;
-        break;
-      }
-    }
-
-    if (tauEstimate < 0) {
-      let minVal = 0.22;
-      for (let tau = minLag; tau < maxLag; tau++) {
-        if (cmnd[tau] < minVal) {
-          minVal = cmnd[tau];
-          tauEstimate = tau;
-        }
-      }
-    }
-    if (tauEstimate < 0) return null;
-
-    let betterTau = tauEstimate;
-    if (tauEstimate > 1 && tauEstimate < maxLag) {
-      const s0 = cmnd[tauEstimate - 1];
-      const s1 = cmnd[tauEstimate];
-      const s2 = cmnd[tauEstimate + 1];
-      const denom = 2 * (2 * s1 - s2 - s0);
-      if (Math.abs(denom) > 1e-6) {
-        betterTau = tauEstimate + (s2 - s0) / denom;
-      }
-    }
-    if (betterTau <= 0) return null;
-    return this.dsSr / betterTau;
-  }
-
-  median3(a, b, c) {
-    if (a > b) {
-      if (b > c) return b;
-      return a > c ? c : a;
-    }
-    if (a > c) return a;
-    return b > c ? c : b;
-  }
-
-  snapRatio(freqHz) {
+  snapRatio(freqHz, pitchMix) {
     const midi = 69 + 12 * Math.log2(freqHz / 440);
     let bestMidi = Math.round(midi);
     let bestDist = 999;
@@ -183,7 +210,6 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
         }
       }
     }
-    // Semitone boundary hysteresis (±0.14 semi) stops vibrato from fluttering between two notes
     if (this.lastSnappedMidi !== -999 && bestMidi !== this.lastSnappedMidi) {
       const prevDist = Math.abs(this.lastSnappedMidi - midi);
       if (prevDist - bestDist < 0.14) {
@@ -191,30 +217,9 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
       }
     }
     this.lastSnappedMidi = bestMidi;
-    const diffSemis = Math.max(-4, Math.min(4, bestMidi - midi));
+    const strength = Math.max(0, Math.min(1, pitchMix));
+    const diffSemis = Math.max(-4, Math.min(4, bestMidi - midi)) * strength;
     return Math.pow(2, diffSemis / 12);
-  }
-
-  // 4-point cubic Hermite interpolation eliminates linear-interpolation grain raspiness
-  readRingCubic(pos) {
-    const len = this.ringSize;
-    const mask = this.ringMask;
-    let p = pos % len;
-    if (p < 0) p += len;
-    const i1 = Math.floor(p) & mask;
-    const t = p - Math.floor(p);
-    const i0 = (i1 - 1) & mask;
-    const i2 = (i1 + 1) & mask;
-    const i3 = (i1 + 2) & mask;
-    const y0 = this.ring[i0];
-    const y1 = this.ring[i1];
-    const y2 = this.ring[i2];
-    const y3 = this.ring[i3];
-    const c0 = y1;
-    const c1 = 0.5 * (y2 - y0);
-    const c2 = y0 - 2.5 * y1 + 2 * y2 - 0.5 * y3;
-    const c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
-    return ((c3 * t + c2) * t + c1) * t + c0;
   }
 
   process(inputs, outputs, parameters) {
@@ -230,7 +235,6 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
     const gateEnabled = parameters.gateEnabled[0] >= 0.5;
     const pitchEnabled = parameters.pitchEnabled[0] >= 0.5;
 
-    // Zero-overhead clean bypass fast path when both Gate & Live AutoPitch are off
     if (!gateEnabled && !pitchEnabled) {
       this.gateIsOpen = true;
       this.gateGain = 1.0;
@@ -258,6 +262,14 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
     const openThreshLin = this.cachedOpenThreshLin;
     const closeThreshLin = this.cachedCloseThreshLin;
     const retuneSpeed = parameters.retuneSpeed[0];
+    if (retuneSpeed !== this.cachedRetuneSpeed) {
+      this.cachedRetuneSpeed = retuneSpeed;
+      // Fixed polarity matching UI & catalogs:
+      // 0.0 = Ultra-fast 3.5 ms snap (Classic/Rap/Hyperpop); 1.0 = Silky 88 ms natural glide
+      const s = Math.max(0, Math.min(1, retuneSpeed));
+      const tauSec = 0.0035 + Math.pow(s, 1.65) * 0.0845;
+      this.cachedRatioCoeff = Math.exp(-1 / Math.max(1, sampleRate * tauSec));
+    }
     const pitchMix = parameters.pitchMix[0];
 
     const attackCoeff = this.attackCoeff;
@@ -265,12 +277,10 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
     const envCoeff = this.envCoeff;
     const holdMax = this.holdMax;
 
-    const ratioAlpha = 0.002 + (1 - retuneSpeed) * 0.032;
+    const ratioCoeff = this.cachedRatioCoeff;
     const engageAlpha = this.engageAlpha;
-    const dryDelay = 32 + 0.5 * this.grainSize;
 
     for (let i = 0; i < blockLen; i++) {
-      // Subsonic 48 Hz high-pass rumble blocker with NaN protection
       let rawIn = inCh[i];
       if (!Number.isFinite(rawIn)) rawIn = 0;
       const hpOut = this.hpAlpha * (this.hpPrevY + rawIn - this.hpPrevX);
@@ -278,7 +288,6 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
       this.hpPrevY = hpOut;
       let x = hpOut;
 
-      // 1. Gentle Downward Expander / Noise Gate with hysteresis
       const absX = Math.abs(x);
       this.envRms = envCoeff * this.envRms + (1 - envCoeff) * absX;
 
@@ -299,7 +308,6 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
         if (this.gateIsOpen) {
           this.gateGain = attackCoeff * this.gateGain + (1 - attackCoeff) * 1.0;
         } else {
-          // Smooth -28 dB downward expansion floor avoids hard cutoff clicks on soft syllables
           this.gateGain = releaseCoeff * this.gateGain + (1 - releaseCoeff) * 0.04;
         }
         x *= this.gateGain;
@@ -308,7 +316,6 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
         this.gateGain = 1.0;
       }
 
-      // 2. Write signal into circular buffer
       this.ring[this.writePos] = x;
 
       if (pitchEnabled) {
@@ -317,10 +324,9 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
         if (this.detectIdx >= this.detectSize) this.detectIdx = 0;
         this.detectHop++;
 
-        if (this.detectHop >= 512) {
+        if (this.detectHop >= 384) {
           this.detectHop = 0;
           if (this.envRms >= 0.008) {
-            // Downsample 2x with simple anti-alias box filter for ~8x lower CPU load
             const dSize = this.detectSize;
             let rIdx = this.detectIdx;
             for (let k = 0; k < this.dsSize; k++) {
@@ -333,30 +339,44 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
               this.dsBuf[k] = 0.5 * (s0 + s1);
             }
 
-            const rawHz = this.detectPitchYin(this.dsBuf);
-            if (rawHz && rawHz > 65 && rawHz < 1050) {
+            const rawHz = yinDetect(this.dsBuf, this.dsSr, this.maxLag, this.yinCmnd);
+            if (rawHz && rawHz > 65 && rawHz < 1020) {
+              this.isVoicedFrame = true;
               this.freqHist[this.freqHistIdx] = rawHz;
               this.freqHistIdx = (this.freqHistIdx + 1) % 3;
               const medHz =
                 this.freqHist[0] > 0 && this.freqHist[1] > 0 && this.freqHist[2] > 0
-                  ? this.median3(this.freqHist[0], this.freqHist[1], this.freqHist[2])
+                  ? median3Val(this.freqHist[0], this.freqHist[1], this.freqHist[2])
                   : rawHz;
 
               const medMidi = 69 + 12 * Math.log2(medHz / 440);
-              if (
-                this.lastValidMidi === 0 ||
-                Math.abs(medMidi - this.lastValidMidi) < 7 ||
-                this.unvoicedHops > 6
-              ) {
+              const nextRatio = this.snapRatio(medHz, pitchMix);
+              const jumpSemis = this.lastValidMidi > 0 ? Math.abs(medMidi - this.lastValidMidi) : 0;
+
+              if (this.lastValidMidi === 0 || jumpSemis < 5.5 || this.unvoicedHops > 7) {
                 this.lastValidMidi = medMidi;
-                this.targetRatio = this.snapRatio(medHz);
+                this.targetRatio = nextRatio;
+                this.targetGrainSize = computeEvenPeriodGrainSize(medHz, sampleRate);
+                this.pendingJumpCount = 0;
+              } else {
+                if (this.pendingJumpCount > 0 && Math.abs(medMidi - this.pendingJumpMidi) < 2.2) {
+                  this.lastValidMidi = medMidi;
+                  this.targetRatio = nextRatio;
+                  this.targetGrainSize = computeEvenPeriodGrainSize(medHz, sampleRate);
+                  this.pendingJumpCount = 0;
+                } else {
+                  this.pendingJumpMidi = medMidi;
+                  this.pendingJumpCount = 1;
+                }
               }
               this.unvoicedHops = 0;
             } else {
+              this.isVoicedFrame = false;
+              this.pendingJumpCount = 0;
               this.unvoicedHops++;
-              if (this.unvoicedHops > 14) {
+              if (this.unvoicedHops > 8) {
                 this.targetRatio = 1.0;
-                if (this.unvoicedHops > 40) {
+                if (this.unvoicedHops > 32) {
                   this.lastValidMidi = 0;
                   this.lastSnappedMidi = -999;
                   this.freqHist[0] = 0;
@@ -366,10 +386,12 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
               }
             }
           } else {
+            this.isVoicedFrame = false;
+            this.pendingJumpCount = 0;
             this.unvoicedHops++;
-            if (this.unvoicedHops > 14) {
+            if (this.unvoicedHops > 8) {
               this.targetRatio = 1.0;
-              if (this.unvoicedHops > 40) {
+              if (this.unvoicedHops > 32) {
                 this.lastValidMidi = 0;
                 this.lastSnappedMidi = -999;
                 this.freqHist[0] = 0;
@@ -380,14 +402,18 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
           }
         }
 
-        this.currentRatio += (this.targetRatio - this.currentRatio) * ratioAlpha;
-        const needsShift = Math.abs(1 - this.currentRatio) > 0.0025;
+        // Smooth pitch-period-locked grain size adjustment
+        this.grainSize += (this.targetGrainSize - this.grainSize) * 0.0025;
+        this.currentRatio = ratioCoeff * this.currentRatio + (1 - ratioCoeff) * this.targetRatio;
+
+        const needsShift = this.isVoicedFrame && Math.abs(1 - this.currentRatio) > 0.0018 && pitchMix > 0.005;
         const engageTarget = needsShift ? 1.0 : 0.0;
         this.shiftEngage = engageAlpha * this.shiftEngage + (1 - engageAlpha) * engageTarget;
 
-        // Constant latency-aligned dry tap prevents ANY comb-filtering when engaging/disengaging pitch shift
-        const dryAligned = this.readRingCubic(this.writePos - dryDelay);
-        if (this.shiftEngage > 0.002 && pitchMix > 0.002) {
+        const dryDelay = 32 + 0.5 * this.grainSize;
+        const dryAligned = readRingCubicBuf(this.ring, this.ringSize, this.ringMask, this.writePos - dryDelay);
+
+        if (this.shiftEngage > 0.002) {
           const delta = 1 - this.currentRatio;
           this.phase = (this.phase + delta / this.grainSize) % 1;
           if (this.phase < 0) this.phase += 1;
@@ -399,9 +425,12 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
 
           const read1 = this.writePos - 32 - p1 * this.grainSize;
           const read2 = this.writePos - 32 - p2 * this.grainSize;
-          const wet = this.readRingCubic(read1) * w1 + this.readRingCubic(read2) * w2;
-          const blend = pitchMix * this.shiftEngage;
-          x = dryAligned * (1 - blend) + wet * blend;
+          const wet =
+            readRingCubicBuf(this.ring, this.ringSize, this.ringMask, read1) * w1 +
+            readRingCubicBuf(this.ring, this.ringSize, this.ringMask, read2) * w2;
+          // Note: correction strength already scales diffSemis directly in snapRatio,
+          // so crossfading shiftEngage only happens gracefully at unvoiced boundaries (0 comb-filtering!).
+          x = dryAligned * (1 - this.shiftEngage) + wet * this.shiftEngage;
         } else {
           x = dryAligned;
         }
@@ -435,6 +464,433 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
   }
 }
 
+class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
+  static get parameterDescriptors() {
+    return [
+      { name: 'enabled', defaultValue: 1, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      { name: 'strength', defaultValue: 0.85, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      { name: 'retuneSpeed', defaultValue: 0.16, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      { name: 'wetDry', defaultValue: 0.92, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      { name: 'pitchShiftSemis', defaultValue: 0, minValue: -12, maxValue: 12, automationRate: 'k-rate' },
+      { name: 'harmonyLevel', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      { name: 'harmonyInterval', defaultValue: 0, minValue: -12, maxValue: 12, automationRate: 'k-rate' },
+      { name: 'doubleDetuneCents', defaultValue: 12, minValue: 0, maxValue: 35, automationRate: 'k-rate' },
+    ];
+  }
+
+  constructor() {
+    super();
+    this.scaleClasses = [0, 2, 3, 5, 7, 8, 10];
+    this.envRms = 0;
+    this.detectSize = 1536;
+    this.dsSize = 768;
+    this.dsSr = sampleRate * 0.5;
+    this.detectBuf = new Float32Array(this.detectSize);
+    this.dsBuf = new Float32Array(this.dsSize);
+    this.maxLag = Math.min(Math.floor(this.dsSize / 2) - 2, Math.floor(this.dsSr / 70));
+    this.yinCmnd = new Float32Array(this.maxLag + 2);
+    this.detectIdx = 0;
+    this.detectHop = 0;
+
+    this.freqHist = [0, 0, 0];
+    this.freqHistIdx = 0;
+    this.lastValidMidi = 0;
+    this.lastSnappedMidi = -999;
+    this.pendingJumpMidi = 0;
+    this.pendingJumpCount = 0;
+    this.isVoicedFrame = false;
+    this.unvoicedHops = 999;
+
+    this.currentCorrRatio = 1;
+    this.targetCorrRatio = 1;
+    this.shiftEngage = 0;
+    this.harmEngage = 0;
+    this.cachedRetuneSpeed = -1;
+    this.cachedRatioCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.015));
+
+    this.ringSize = 8192;
+    this.ringMask = this.ringSize - 1;
+    this.ringL = new Float32Array(this.ringSize);
+    this.ringR = new Float32Array(this.ringSize);
+    this.writePos = 0;
+
+    this.grainSize = Math.max(768, Math.min(1800, Math.floor(sampleRate * 0.026)));
+    this.targetGrainSize = this.grainSize;
+    this.phaseLead = 0;
+    this.phaseHarmL = 0;
+    this.phaseHarmR = 0.25;
+
+    this.envCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.012));
+    this.engageAlpha = Math.exp(-1 / Math.max(1, sampleRate * 0.02));
+
+    // Gentle high-passed shimmer filter on harmony voice so harmonies tuck warmly behind lead
+    this.harmHpX = 0;
+    this.harmHpY = 0;
+    this.harmHpAlpha = Math.exp((-2 * Math.PI * 210) / sampleRate);
+
+    this.port.onmessage = (ev) => {
+      if (ev.data && Array.isArray(ev.data.scaleClasses) && ev.data.scaleClasses.length > 0) {
+        this.scaleClasses = ev.data.scaleClasses;
+        this.lastSnappedMidi = -999;
+      }
+    };
+  }
+
+  snapShiftSemis(freqHz, effectiveStrength) {
+    const midi = 69 + 12 * Math.log2(freqHz / 440);
+    let bestMidi = Math.round(midi);
+    let bestDist = 999;
+    const baseOct = Math.floor(midi / 12) * 12;
+    for (let oct = -1; oct <= 1; oct++) {
+      for (let k = 0; k < this.scaleClasses.length; k++) {
+        const cand = baseOct + oct * 12 + this.scaleClasses[k];
+        const dist = Math.abs(cand - midi);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestMidi = cand;
+        }
+      }
+    }
+    if (this.lastSnappedMidi !== -999 && bestMidi !== this.lastSnappedMidi) {
+      const prevDist = Math.abs(this.lastSnappedMidi - midi);
+      if (prevDist - bestDist < 0.14) {
+        bestMidi = this.lastSnappedMidi;
+      }
+    }
+    this.lastSnappedMidi = bestMidi;
+    const diffSemis = Math.max(-4, Math.min(4, bestMidi - midi)) * effectiveStrength;
+    return Math.pow(2, diffSemis / 12);
+  }
+
+  process(inputs, outputs, parameters) {
+    const input = inputs[0];
+    const output = outputs[0];
+    if (!input || input.length === 0 || !output || output.length === 0) return true;
+
+    const inL = input[0];
+    const inR = input[1] || inL;
+    const outL = output[0];
+    const outR = output[1] || output[0];
+    const blockLen = inL.length;
+
+    const enabled = parameters.enabled[0] >= 0.5;
+    if (!enabled) {
+      outL.set(inL);
+      if (outR !== outL) outR.set(inR);
+      return true;
+    }
+
+    const strength = parameters.strength[0];
+    const retuneSpeed = parameters.retuneSpeed[0];
+    const wetDry = parameters.wetDry[0];
+    const pitchShiftSemis = parameters.pitchShiftSemis[0];
+    const harmLevel = parameters.harmonyLevel[0];
+    const harmInterval = parameters.harmonyInterval[0];
+    const detuneCents = parameters.doubleDetuneCents[0];
+
+    if (retuneSpeed !== this.cachedRetuneSpeed) {
+      this.cachedRetuneSpeed = retuneSpeed;
+      const s = Math.max(0, Math.min(1, retuneSpeed));
+      const tauSec = 0.0035 + Math.pow(s, 1.65) * 0.0845;
+      this.cachedRatioCoeff = Math.exp(-1 / Math.max(1, sampleRate * tauSec));
+    }
+
+    const ratioCoeff = this.cachedRatioCoeff;
+    const envCoeff = this.envCoeff;
+    const engageAlpha = this.engageAlpha;
+    const effCorrStrength = Math.max(0, Math.min(1, strength * wetDry));
+    const transposeRatio = Math.abs(pitchShiftSemis) > 0.05 ? Math.pow(2, (pitchShiftSemis * wetDry) / 12) : 1.0;
+
+    // Stereo harmony ratios: when harmonyInterval === 0 (Duet/Ocean), create plush ±detune stereo doubles;
+    // otherwise pitch-shift smoothly to the harmony interval with subtle stereo spread
+    const useHarm = harmLevel > 0.015;
+    const harmRatioL =
+      Math.abs(harmInterval) < 0.25
+        ? Math.pow(2, -detuneCents / 1200)
+        : Math.pow(2, (harmInterval - 0.07) / 12);
+    const harmRatioR =
+      Math.abs(harmInterval) < 0.25
+        ? Math.pow(2, detuneCents / 1200)
+        : Math.pow(2, (harmInterval + 0.07) / 12);
+
+    for (let i = 0; i < blockLen; i++) {
+      let sL = inL[i];
+      let sR = inR[i];
+      if (!Number.isFinite(sL)) sL = 0;
+      if (!Number.isFinite(sR)) sR = 0;
+      const mono = 0.5 * (sL + sR);
+      const absM = mono < 0 ? -mono : mono;
+      this.envRms = envCoeff * this.envRms + (1 - envCoeff) * absM;
+
+      this.ringL[this.writePos] = sL;
+      this.ringR[this.writePos] = sR;
+
+      this.detectBuf[this.detectIdx] = mono;
+      this.detectIdx++;
+      if (this.detectIdx >= this.detectSize) this.detectIdx = 0;
+      this.detectHop++;
+
+      if (this.detectHop >= 384) {
+        this.detectHop = 0;
+        if (this.envRms >= 0.007) {
+          const dSize = this.detectSize;
+          let rIdx = this.detectIdx;
+          for (let k = 0; k < this.dsSize; k++) {
+            const x0 = this.detectBuf[rIdx];
+            rIdx++;
+            if (rIdx >= dSize) rIdx = 0;
+            const x1 = this.detectBuf[rIdx];
+            rIdx++;
+            if (rIdx >= dSize) rIdx = 0;
+            this.dsBuf[k] = 0.5 * (x0 + x1);
+          }
+
+          const rawHz = yinDetect(this.dsBuf, this.dsSr, this.maxLag, this.yinCmnd);
+          if (rawHz && rawHz > 65 && rawHz < 1020) {
+            this.isVoicedFrame = true;
+            this.freqHist[this.freqHistIdx] = rawHz;
+            this.freqHistIdx = (this.freqHistIdx + 1) % 3;
+            const medHz =
+              this.freqHist[0] > 0 && this.freqHist[1] > 0 && this.freqHist[2] > 0
+                ? median3Val(this.freqHist[0], this.freqHist[1], this.freqHist[2])
+                : rawHz;
+
+            const medMidi = 69 + 12 * Math.log2(medHz / 440);
+            const nextRatio = this.snapShiftSemis(medHz, effCorrStrength);
+            const jumpSemis = this.lastValidMidi > 0 ? Math.abs(medMidi - this.lastValidMidi) : 0;
+
+            if (this.lastValidMidi === 0 || jumpSemis < 5.5 || this.unvoicedHops > 7) {
+              this.lastValidMidi = medMidi;
+              this.targetCorrRatio = nextRatio;
+              this.targetGrainSize = computeEvenPeriodGrainSize(medHz, sampleRate);
+              this.pendingJumpCount = 0;
+            } else if (this.pendingJumpCount > 0 && Math.abs(medMidi - this.pendingJumpMidi) < 2.2) {
+              this.lastValidMidi = medMidi;
+              this.targetCorrRatio = nextRatio;
+              this.targetGrainSize = computeEvenPeriodGrainSize(medHz, sampleRate);
+              this.pendingJumpCount = 0;
+            } else {
+              this.pendingJumpMidi = medMidi;
+              this.pendingJumpCount = 1;
+            }
+            this.unvoicedHops = 0;
+          } else {
+            this.isVoicedFrame = false;
+            this.pendingJumpCount = 0;
+            this.unvoicedHops++;
+            if (this.unvoicedHops > 8) {
+              this.targetCorrRatio = 1.0;
+              if (this.unvoicedHops > 32) {
+                this.lastValidMidi = 0;
+                this.lastSnappedMidi = -999;
+                this.freqHist[0] = 0;
+                this.freqHist[1] = 0;
+                this.freqHist[2] = 0;
+              }
+            }
+          }
+        } else {
+          this.isVoicedFrame = false;
+          this.pendingJumpCount = 0;
+          this.unvoicedHops++;
+          if (this.unvoicedHops > 8) {
+            this.targetCorrRatio = 1.0;
+          }
+        }
+      }
+
+      this.grainSize += (this.targetGrainSize - this.grainSize) * 0.0025;
+      this.currentCorrRatio = ratioCoeff * this.currentCorrRatio + (1 - ratioCoeff) * this.targetCorrRatio;
+
+      const leadRatio = this.currentCorrRatio * transposeRatio;
+      const needsLeadShift =
+        (this.isVoicedFrame && Math.abs(1 - leadRatio) > 0.0018) || Math.abs(1 - transposeRatio) > 0.002;
+      this.shiftEngage = engageAlpha * this.shiftEngage + (1 - engageAlpha) * (needsLeadShift ? 1.0 : 0.0);
+
+      const needsHarm = useHarm && (this.isVoicedFrame || Math.abs(harmInterval) > 0.5);
+      this.harmEngage = engageAlpha * this.harmEngage + (1 - engageAlpha) * (needsHarm ? 1.0 : 0.0);
+
+      const dryDelay = 32 + 0.5 * this.grainSize;
+      const dryL = readRingCubicBuf(this.ringL, this.ringSize, this.ringMask, this.writePos - dryDelay);
+      const dryR = readRingCubicBuf(this.ringR, this.ringSize, this.ringMask, this.writePos - dryDelay);
+
+      let outLeadL = dryL;
+      let outLeadR = dryR;
+
+      if (this.shiftEngage > 0.002) {
+        const deltaLead = 1 - leadRatio;
+        this.phaseLead = (this.phaseLead + deltaLead / this.grainSize) % 1;
+        if (this.phaseLead < 0) this.phaseLead += 1;
+
+        const p1 = this.phaseLead;
+        const p2 = (this.phaseLead + 0.5) % 1;
+        const w1 = 0.5 * (1 - Math.cos(2 * Math.PI * p1));
+        const w2 = 0.5 * (1 - Math.cos(2 * Math.PI * p2));
+        const r1 = this.writePos - 32 - p1 * this.grainSize;
+        const r2 = this.writePos - 32 - p2 * this.grainSize;
+
+        const wetL =
+          readRingCubicBuf(this.ringL, this.ringSize, this.ringMask, r1) * w1 +
+          readRingCubicBuf(this.ringL, this.ringSize, this.ringMask, r2) * w2;
+        const wetR =
+          readRingCubicBuf(this.ringR, this.ringSize, this.ringMask, r1) * w1 +
+          readRingCubicBuf(this.ringR, this.ringSize, this.ringMask, r2) * w2;
+
+        outLeadL = dryL * (1 - this.shiftEngage) + wetL * this.shiftEngage;
+        outLeadR = dryR * (1 - this.shiftEngage) + wetR * this.shiftEngage;
+      }
+
+      if (useHarm && this.harmEngage > 0.002) {
+        const ratioL = leadRatio * harmRatioL;
+        const ratioR = leadRatio * harmRatioR;
+
+        this.phaseHarmL = (this.phaseHarmL + (1 - ratioL) / this.grainSize) % 1;
+        if (this.phaseHarmL < 0) this.phaseHarmL += 1;
+        this.phaseHarmR = (this.phaseHarmR + (1 - ratioR) / this.grainSize) % 1;
+        if (this.phaseHarmR < 0) this.phaseHarmR += 1;
+
+        const l1 = this.phaseHarmL;
+        const l2 = (this.phaseHarmL + 0.5) % 1;
+        const lw1 = 0.5 * (1 - Math.cos(2 * Math.PI * l1));
+        const lw2 = 0.5 * (1 - Math.cos(2 * Math.PI * l2));
+        const hL =
+          readRingCubicBuf(this.ringL, this.ringSize, this.ringMask, this.writePos - 48 - l1 * this.grainSize) * lw1 +
+          readRingCubicBuf(this.ringL, this.ringSize, this.ringMask, this.writePos - 48 - l2 * this.grainSize) * lw2;
+
+        const r1 = this.phaseHarmR;
+        const r2 = (this.phaseHarmR + 0.5) % 1;
+        const rw1 = 0.5 * (1 - Math.cos(2 * Math.PI * r1));
+        const rw2 = 0.5 * (1 - Math.cos(2 * Math.PI * r2));
+        const hR =
+          readRingCubicBuf(this.ringR, this.ringSize, this.ringMask, this.writePos - 72 - r1 * this.grainSize) * rw1 +
+          readRingCubicBuf(this.ringR, this.ringSize, this.ringMask, this.writePos - 72 - r2 * this.grainSize) * rw2;
+
+        // Clean high-pass above 210 Hz on harmony layer so bass stays crisp & center lead stays punchy
+        const hMid = 0.5 * (hL + hR);
+        const hHp = this.harmHpAlpha * (this.harmHpY + hMid - this.harmHpX);
+        this.harmHpX = hMid;
+        this.harmHpY = hHp;
+        const hpOffset = hHp - hMid;
+
+        const hGain = harmLevel * 0.42 * this.harmEngage * wetDry;
+        outLeadL = outLeadL * (1 - hGain * 0.14) + (hL + hpOffset) * hGain;
+        outLeadR = outLeadR * (1 - hGain * 0.14) + (hR + hpOffset) * hGain;
+      }
+
+      this.writePos = (this.writePos + 1) & this.ringMask;
+      outL[i] = outLeadL;
+      if (outR !== outL) outR[i] = outLeadR;
+    }
+
+    return true;
+  }
+}
+
+class StemlineDynamicDeEsserProcessor extends AudioWorkletProcessor {
+  static get parameterDescriptors() {
+    return [
+      { name: 'frequency', defaultValue: 6800, minValue: 4200, maxValue: 10000, automationRate: 'k-rate' },
+      { name: 'reduction', defaultValue: -5, minValue: -12, maxValue: 0, automationRate: 'k-rate' },
+      { name: 'mix', defaultValue: 1, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+    ];
+  }
+
+  constructor() {
+    super();
+    this.lpL = 0;
+    this.lpR = 0;
+    this.hpPrevL = 0;
+    this.hpOutL = 0;
+    this.sibEnv = 0;
+    this.bodyEnv = 0;
+    this.gainSmooth = 1.0;
+
+    this.cachedFreq = -1;
+    this.lpAlpha = Math.exp((-2 * Math.PI * 4600) / sampleRate);
+    this.sibHpAlpha = Math.exp((-2 * Math.PI * 5200) / sampleRate);
+    this.atkCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.0018));
+    this.relCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.045));
+    this.bodyCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.015));
+  }
+
+  process(inputs, outputs, parameters) {
+    const input = inputs[0];
+    const output = outputs[0];
+    if (!input || input.length === 0 || !output || output.length === 0) return true;
+
+    const freq = parameters.frequency[0];
+    const reductionDb = parameters.reduction[0];
+    const mix = parameters.mix[0];
+
+    const inL = input[0];
+    const inR = input[1] || inL;
+    const outL = output[0];
+    const outR = output[1] || output[0];
+    const len = inL.length;
+
+    if (reductionDb > -0.25 || mix <= 0.01) {
+      outL.set(inL);
+      if (outR !== outL) outR.set(inR);
+      return true;
+    }
+
+    if (Math.abs(freq - this.cachedFreq) > 40) {
+      this.cachedFreq = freq;
+      const splitHz = Math.max(3600, Math.min(8200, freq * 0.72));
+      this.lpAlpha = Math.exp((-2 * Math.PI * splitHz) / sampleRate);
+      this.sibHpAlpha = Math.exp((-2 * Math.PI * Math.max(4400, freq * 0.85)) / sampleRate);
+    }
+
+    const lpAlpha = this.lpAlpha;
+    const sibHpAlpha = this.sibHpAlpha;
+    const maxAtten = Math.pow(10, Math.max(-14, Math.min(0, reductionDb)) / 20);
+    const atkCoeff = this.atkCoeff;
+    const relCoeff = this.relCoeff;
+    const bodyCoeff = this.bodyCoeff;
+
+    for (let i = 0; i < len; i++) {
+      let xL = inL[i];
+      let xR = inR[i];
+      if (!Number.isFinite(xL)) xL = 0;
+      if (!Number.isFinite(xR)) xR = 0;
+
+      // Split into warm low/mid band + high sibilant band
+      this.lpL = lpAlpha * this.lpL + (1 - lpAlpha) * xL;
+      this.lpR = lpAlpha * this.lpR + (1 - lpAlpha) * xR;
+      const highL = xL - this.lpL;
+      const highR = xR - this.lpR;
+
+      // Isolate harsh sibilance band > 5.2 kHz
+      const monoH = 0.5 * (highL + highR);
+      const sibBand = sibHpAlpha * (this.hpOutL + monoH - this.hpPrevL);
+      this.hpPrevL = monoH;
+      this.hpOutL = sibBand;
+
+      const absSib = sibBand < 0 ? -sibBand : sibBand;
+      const absBody = this.lpL < 0 ? -this.lpL : this.lpL;
+      this.sibEnv = (absSib > this.sibEnv ? atkCoeff : relCoeff) * this.sibEnv +
+        (1 - (absSib > this.sibEnv ? atkCoeff : relCoeff)) * absSib;
+      this.bodyEnv = bodyCoeff * this.bodyEnv + (1 - bodyCoeff) * absBody;
+
+      // Trigger dynamic reduction ONLY when high-frequency sibilance rises above vocal body + noise floor
+      const excess = this.sibEnv - Math.max(0.012, this.bodyEnv * 0.24);
+      let targetHighGain = 1.0;
+      if (excess > 0) {
+        const amt = Math.min(1, excess * 16);
+        targetHighGain = 1.0 - amt * (1.0 - maxAtten);
+      }
+      const gCoeff = targetHighGain < this.gainSmooth ? atkCoeff : relCoeff;
+      this.gainSmooth = gCoeff * this.gainSmooth + (1 - gCoeff) * targetHighGain;
+
+      const effHighGain = 1.0 - mix * (1.0 - this.gainSmooth);
+      outL[i] = this.lpL + highL * effHighGain;
+      if (outR !== outL) outR[i] = this.lpR + highR * effHighGain;
+    }
+
+    return true;
+  }
+}
+
 class StemlineTrackGateProcessor extends AudioWorkletProcessor {
   static get parameterDescriptors() {
     return [
@@ -450,6 +906,14 @@ class StemlineTrackGateProcessor extends AudioWorkletProcessor {
     this.gateGain = 1;
     this.gateIsOpen = true;
     this.holdSamples = 0;
+    this.attackCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.005));
+    this.envCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.015));
+    this.holdMax = Math.floor(sampleRate * 0.11);
+    this.cachedThreshDb = null;
+    this.cachedOpenLin = 0.0025;
+    this.cachedCloseLin = 0.00125;
+    this.cachedReleaseMs = null;
+    this.cachedReleaseCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.22));
   }
 
   process(inputs, outputs, parameters) {
@@ -470,13 +934,24 @@ class StemlineTrackGateProcessor extends AudioWorkletProcessor {
       return true;
     }
 
-    const openThreshLin = Math.pow(10, parameters.gateThresholdDb[0] / 20);
-    const closeThreshLin = openThreshLin * 0.5;
+    const threshDb = parameters.gateThresholdDb[0];
+    if (threshDb !== this.cachedThreshDb) {
+      this.cachedThreshDb = threshDb;
+      this.cachedOpenLin = Math.pow(10, threshDb / 20);
+      this.cachedCloseLin = this.cachedOpenLin * 0.5;
+    }
     const gateReleaseMs = parameters.gateReleaseMs[0];
-    const attackCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.005));
-    const releaseCoeff = Math.exp(-1 / Math.max(1, (sampleRate * gateReleaseMs) / 1000));
-    const envCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.015));
-    const holdMax = Math.floor(sampleRate * 0.11);
+    if (gateReleaseMs !== this.cachedReleaseMs) {
+      this.cachedReleaseMs = gateReleaseMs;
+      this.cachedReleaseCoeff = Math.exp(-1 / Math.max(1, (sampleRate * gateReleaseMs) / 1000));
+    }
+
+    const openThreshLin = this.cachedOpenLin;
+    const closeThreshLin = this.cachedCloseLin;
+    const attackCoeff = this.attackCoeff;
+    const releaseCoeff = this.cachedReleaseCoeff;
+    const envCoeff = this.envCoeff;
+    const holdMax = this.holdMax;
 
     const inL = input[0];
     const inR = input[1] || null;
@@ -484,8 +959,12 @@ class StemlineTrackGateProcessor extends AudioWorkletProcessor {
     const outR = output[1] || null;
 
     for (let i = 0; i < len; i++) {
-      const aL = Math.abs(inL[i]);
-      const aR = inR ? Math.abs(inR[i]) : aL;
+      let sL = inL[i];
+      if (!Number.isFinite(sL)) sL = 0;
+      let sR = inR ? inR[i] : sL;
+      if (!Number.isFinite(sR)) sR = 0;
+      const aL = sL < 0 ? -sL : sL;
+      const aR = sR < 0 ? -sR : sR;
       const peak = aL > aR ? aL : aR;
       this.envRms = envCoeff * this.envRms + (1 - envCoeff) * peak;
 
@@ -508,9 +987,441 @@ class StemlineTrackGateProcessor extends AudioWorkletProcessor {
         this.gateGain = releaseCoeff * this.gateGain + (1 - releaseCoeff) * 0.04;
       }
 
-      outL[i] = inL[i] * this.gateGain;
-      if (outR && inR) outR[i] = inR[i] * this.gateGain;
-      else if (outR) outR[i] = outL[i];
+      outL[i] = sL * this.gateGain;
+      if (outR) outR[i] = inR ? sR * this.gateGain : outL[i];
+    }
+
+    return true;
+  }
+}
+
+class StemlineDenoiserProcessor extends AudioWorkletProcessor {
+  static get parameterDescriptors() {
+    return [
+      { name: 'denoiseEnabled', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      { name: 'amount', defaultValue: 0.65, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      { name: 'sensitivity', defaultValue: 0.55, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      { name: 'preserveVoice', defaultValue: 0.72, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      { name: 'rumbleCut', defaultValue: 1, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+    ];
+  }
+
+  constructor() {
+    super();
+    this.fftSize = 512;
+    this.hopSize = 128;
+    this.ringSize = 1024;
+    this.ringMask = 1023;
+    this.numBins = 257;
+
+    this.inRingL = new Float32Array(this.ringSize);
+    this.inRingR = new Float32Array(this.ringSize);
+    this.dryRingL = new Float32Array(this.ringSize);
+    this.dryRingR = new Float32Array(this.ringSize);
+    this.outRingL = new Float32Array(this.ringSize);
+    this.outRingR = new Float32Array(this.ringSize);
+
+    this.writePos = 512;
+    this.readPos = 0;
+    this.hopCount = 0;
+    this.bypassMix = 0;
+
+    // 75 Hz 1-pole high-pass rumble state
+    const dt = 1 / sampleRate;
+    const rc = 1 / (2 * Math.PI * 75);
+    this.hpAlpha = rc / (rc + dt);
+    this.hpPrevInL = 0;
+    this.hpPrevOutL = 0;
+    this.hpPrevInR = 0;
+    this.hpPrevOutR = 0;
+
+    // Pre-computed FFT tables (zero allocations in process)
+    this.win = new Float32Array(this.fftSize);
+    for (let i = 0; i < this.fftSize; i++) {
+      this.win[i] = Math.sin((Math.PI * (i + 0.5)) / this.fftSize);
+    }
+
+    this.bitRev = new Uint16Array(this.fftSize);
+    const bits = 9; // log2(512)
+    for (let i = 0; i < this.fftSize; i++) {
+      let r = 0;
+      for (let b = 0; b < bits; b++) {
+        r = (r << 1) | ((i >> b) & 1);
+      }
+      this.bitRev[i] = r;
+    }
+
+    const half = this.fftSize / 2;
+    this.cosTab = new Float32Array(half);
+    this.sinTab = new Float32Array(half);
+    for (let i = 0; i < half; i++) {
+      const ang = (-2 * Math.PI * i) / this.fftSize;
+      this.cosTab[i] = Math.cos(ang);
+      this.sinTab[i] = Math.sin(ang);
+    }
+
+    this.reL = new Float32Array(this.fftSize);
+    this.imL = new Float32Array(this.fftSize);
+    this.reR = new Float32Array(this.fftSize);
+    this.imR = new Float32Array(this.fftSize);
+
+    this.framePow = new Float32Array(this.numBins);
+    this.noisePsd = new Float32Array(this.numBins).fill(1e-6);
+    this.minTrack = new Float32Array(this.numBins).fill(1e-6);
+    this.subMin = new Float32Array(this.numBins).fill(1e9);
+    this.prevCleanPow = new Float32Array(this.numBins);
+    this.instGain = new Float32Array(this.numBins).fill(1);
+    this.freqGain = new Float32Array(this.numBins).fill(1);
+    this.smoothGain = new Float32Array(this.numBins).fill(1);
+
+    this.minFramesCounter = 0;
+    this.minFramesPeriod = Math.max(16, Math.floor((0.4 * sampleRate) / this.hopSize));
+    this.prevSpeechEnergy = 0;
+    this.warmupFrames = 0;
+
+    this.vocalLowBin = Math.max(1, Math.floor((140 * this.fftSize) / sampleRate));
+    this.vocalHighBin = Math.min(this.numBins - 1, Math.floor((4500 * this.fftSize) / sampleRate));
+    this.airStartBin = Math.min(this.numBins - 1, Math.floor((6500 * this.fftSize) / sampleRate));
+  }
+
+  fftInPlace(re, im, inverse) {
+    const n = this.fftSize;
+    const bitRev = this.bitRev;
+    const cosTab = this.cosTab;
+    const sinTab = this.sinTab;
+
+    for (let i = 0; i < n; i++) {
+      const j = bitRev[i];
+      if (j > i) {
+        const tr = re[i];
+        re[i] = re[j];
+        re[j] = tr;
+        const ti = im[i];
+        im[i] = im[j];
+        im[j] = ti;
+      }
+    }
+
+    for (let size = 2; size <= n; size <<= 1) {
+      const halfSize = size >> 1;
+      const step = n / size;
+      for (let i = 0; i < n; i += size) {
+        for (let k = 0; k < halfSize; k++) {
+          const idx = k * step;
+          const wr = cosTab[idx];
+          const wi = inverse ? -sinTab[idx] : sinTab[idx];
+          const evenIdx = i + k;
+          const oddIdx = evenIdx + halfSize;
+          const tr = wr * re[oddIdx] - wi * im[oddIdx];
+          const ti = wr * im[oddIdx] + wi * re[oddIdx];
+          re[oddIdx] = re[evenIdx] - tr;
+          im[oddIdx] = im[evenIdx] - ti;
+          re[evenIdx] += tr;
+          im[evenIdx] += ti;
+        }
+      }
+    }
+
+    if (inverse) {
+      const invN = 1 / n;
+      for (let i = 0; i < n; i++) {
+        re[i] *= invN;
+        im[i] *= invN;
+      }
+    }
+  }
+
+  processHop(hasStereo, amount, sensitivity, preserveVoice, rumbleCut) {
+    const n = this.fftSize;
+    const mask = this.ringMask;
+    const win = this.win;
+    const startIdx = (this.writePos - n) & mask;
+
+    const reL = this.reL;
+    const imL = this.imL;
+    const reR = this.reR;
+    const imR = this.imR;
+
+    for (let i = 0; i < n; i++) {
+      const idx = (startIdx + i) & mask;
+      reL[i] = this.inRingL[idx] * win[i];
+      imL[i] = 0;
+      if (hasStereo) {
+        reR[i] = this.inRingR[idx] * win[i];
+        imR[i] = 0;
+      }
+    }
+
+    this.fftInPlace(reL, imL, false);
+    if (hasStereo) {
+      this.fftInPlace(reR, imR, false);
+    }
+
+    const numBins = this.numBins;
+    const framePow = this.framePow;
+    let totalPow = 0;
+    let speechBandEnergy = 0;
+
+    for (let k = 0; k < numBins; k++) {
+      let p = reL[k] * reL[k] + imL[k] * imL[k];
+      if (hasStereo) {
+        p = 0.5 * (p + reR[k] * reR[k] + imR[k] * imR[k]);
+      }
+      framePow[k] = p;
+      if (k >= 1) totalPow += p;
+      if (k >= this.vocalLowBin && k <= this.vocalHighBin) {
+        speechBandEnergy += p;
+      }
+    }
+
+    // Track noise floor during non-silent frames without letting loud singing drag it up
+    const avgBinPow = totalPow / (numBins - 1);
+    const isActiveAudio = avgBinPow > 1e-11;
+    let noiseAvgPow = 0;
+    for (let k = this.vocalLowBin; k <= this.vocalHighBin; k++) {
+      noiseAvgPow += this.noisePsd[k];
+    }
+    const speechNoiseRatio = speechBandEnergy / (noiseAvgPow + 1e-11);
+    const likelySpeech = speechNoiseRatio > 3.2;
+
+    if (isActiveAudio) {
+      this.warmupFrames++;
+      for (let k = 0; k < numBins; k++) {
+        const p = framePow[k];
+        if (p < this.subMin[k]) this.subMin[k] = p;
+      }
+
+      if (this.warmupFrames <= 8) {
+        const rate = 1 / this.warmupFrames;
+        for (let k = 0; k < numBins; k++) {
+          this.noisePsd[k] = (1 - rate) * this.noisePsd[k] + rate * framePow[k];
+          this.minTrack[k] = this.noisePsd[k];
+        }
+      } else if (!likelySpeech) {
+        // Gentle tracking of quiet pauses
+        for (let k = 0; k < numBins; k++) {
+          const p = framePow[k];
+          const coeff = p < this.noisePsd[k] ? 0.14 : 0.035;
+          this.noisePsd[k] = (1 - coeff) * this.noisePsd[k] + coeff * p;
+        }
+      } else {
+        // Even during vocal sustain, slowly drift down if energy drops below tracked floor
+        for (let k = 0; k < numBins; k++) {
+          if (framePow[k] < this.noisePsd[k]) {
+            this.noisePsd[k] = 0.85 * this.noisePsd[k] + 0.15 * framePow[k];
+          }
+        }
+      }
+
+      this.minFramesCounter++;
+      if (this.minFramesCounter >= this.minFramesPeriod) {
+        this.minFramesCounter = 0;
+        for (let k = 0; k < numBins; k++) {
+          if (this.subMin[k] < 1e8) {
+            this.minTrack[k] = 0.65 * this.minTrack[k] + 0.35 * this.subMin[k];
+            const minFloor = this.minTrack[k] * 1.45;
+            this.noisePsd[k] = Math.max(1e-11, 0.72 * this.noisePsd[k] + 0.28 * minFloor);
+          }
+          this.subMin[k] = 1e9;
+        }
+      }
+    }
+
+    const transientBoost =
+      this.prevSpeechEnergy > 1e-10 && speechBandEnergy > this.prevSpeechEnergy * 2.2
+        ? Math.min(1, (speechBandEnergy / this.prevSpeechEnergy - 2.2) * 0.35)
+        : 0;
+    this.prevSpeechEnergy = 0.6 * this.prevSpeechEnergy + 0.4 * speechBandEnergy;
+
+    const sensitivityScale = 0.55 + sensitivity * 1.45;
+    const maxAttenDb = -6 - amount * 28;
+    const baseMinGain = Math.pow(10, maxAttenDb / 20);
+
+    for (let k = 0; k < numBins; k++) {
+      const magSq = framePow[k];
+      const leftN = this.noisePsd[k > 0 ? k - 1 : 0];
+      const rightN = this.noisePsd[k < numBins - 1 ? k + 1 : numBins - 1];
+      const nPsd = (0.22 * leftN + 0.56 * this.noisePsd[k] + 0.22 * rightN) * sensitivityScale;
+      const postSnr = magSq / (nPsd + 1e-12);
+
+      const inVocal = k >= this.vocalLowBin && k <= this.vocalHighBin;
+      const inAir = k >= this.airStartBin;
+      let bandProtect = 1;
+      if (inVocal) {
+        bandProtect = 1 + preserveVoice * 0.85 + transientBoost * 0.9;
+      } else if (inAir) {
+        bandProtect = 1 + preserveVoice * 0.35 + transientBoost * 0.6;
+      }
+
+      const priorSnr =
+        0.92 * (this.prevCleanPow[k] / (nPsd + 1e-12)) +
+        0.08 * Math.max(0, postSnr - 1) * bandProtect;
+
+      const gRaw = priorSnr / (priorSnr + 1.0);
+      const localMin = inVocal
+        ? Math.max(baseMinGain, baseMinGain + preserveVoice * 0.08)
+        : baseMinGain;
+      this.instGain[k] = Math.max(localMin, Math.min(1, gRaw));
+    }
+
+    for (let k = 0; k < numBins; k++) {
+      const gL = this.instGain[k > 0 ? k - 1 : 0];
+      const gM = this.instGain[k];
+      const gR = this.instGain[k < numBins - 1 ? k + 1 : numBins - 1];
+      this.freqGain[k] = 0.2 * gL + 0.6 * gM + 0.2 * gR;
+    }
+
+    const half = n >> 1;
+    for (let k = 0; k < numBins; k++) {
+      const target = this.freqGain[k];
+      const prev = this.smoothGain[k];
+      const coeff = target > prev ? 0.65 : 0.24;
+      const g = prev + coeff * (target - prev);
+      this.smoothGain[k] = g;
+
+      let gEff = 1 - amount + amount * g;
+      if (rumbleCut >= 0.5 && k <= 1) {
+        gEff *= 0.25;
+      }
+
+      reL[k] *= gEff;
+      imL[k] *= gEff;
+      if (hasStereo) {
+        reR[k] *= gEff;
+        imR[k] *= gEff;
+      }
+
+      if (k > 0 && k < half) {
+        const sym = n - k;
+        reL[sym] *= gEff;
+        imL[sym] *= gEff;
+        if (hasStereo) {
+          reR[sym] *= gEff;
+          imR[sym] *= gEff;
+        }
+      }
+
+      let cleanP = reL[k] * reL[k] + imL[k] * imL[k];
+      if (hasStereo) {
+        cleanP = 0.5 * (cleanP + reR[k] * reR[k] + imR[k] * imR[k]);
+      }
+      this.prevCleanPow[k] = cleanP;
+    }
+
+    this.fftInPlace(reL, imL, true);
+    if (hasStereo) {
+      this.fftInPlace(reR, imR, true);
+    }
+
+    const colaInv = 0.5;
+    for (let i = 0; i < n; i++) {
+      const idx = (startIdx + i) & mask;
+      const wScale = win[i] * colaInv;
+      this.outRingL[idx] += reL[i] * wScale;
+      if (hasStereo) {
+        this.outRingR[idx] += reR[i] * wScale;
+      }
+    }
+  }
+
+  process(inputs, outputs, parameters) {
+    const input = inputs[0];
+    const output = outputs[0];
+    if (!output || output.length === 0) return true;
+
+    const outL = output[0];
+    const outR = output[1] || null;
+    const len = outL.length;
+
+    if (!input || input.length === 0 || !input[0]) {
+      outL.fill(0);
+      if (outR) outR.fill(0);
+      return true;
+    }
+
+    const inL = input[0];
+    const inR = input[1] || null;
+    const hasStereo = Boolean(inR && inR !== inL);
+
+    const enabled = (parameters.denoiseEnabled ? parameters.denoiseEnabled[0] : 0) >= 0.5;
+    const amount = parameters.amount ? parameters.amount[0] : 0.65;
+    const sensitivity = parameters.sensitivity ? parameters.sensitivity[0] : 0.55;
+    const preserveVoice = parameters.preserveVoice ? parameters.preserveVoice[0] : 0.72;
+    const rumbleCut = parameters.rumbleCut ? parameters.rumbleCut[0] : 1;
+
+    // Fast path if denoiser has been completely bypassed & crossfaded out
+    if (!enabled && this.bypassMix <= 0.0005) {
+      for (let i = 0; i < len; i++) {
+        const sL = Number.isFinite(inL[i]) ? inL[i] : 0;
+        const sR = hasStereo ? (Number.isFinite(inR[i]) ? inR[i] : 0) : sL;
+        this.inRingL[this.writePos] = sL;
+        this.inRingR[this.writePos] = sR;
+        this.writePos = (this.writePos + 1) & this.ringMask;
+        this.readPos = (this.readPos + 1) & this.ringMask;
+        this.outRingL[this.readPos] = 0;
+        this.outRingR[this.readPos] = 0;
+        outL[i] = sL;
+        if (outR) outR[i] = sR;
+      }
+      this.hopCount = 0;
+      this.warmupFrames = 0;
+      return true;
+    }
+
+    const targetMix = enabled ? 1 : 0;
+    const mixStep = enabled ? 0.0025 : 0.004;
+    const hpAlpha = this.hpAlpha;
+    const applyHp = rumbleCut >= 0.5;
+    const mask = this.ringMask;
+
+    for (let i = 0; i < len; i++) {
+      const rawL = Number.isFinite(inL[i]) ? inL[i] : 0;
+      const rawR = hasStereo ? (Number.isFinite(inR[i]) ? inR[i] : 0) : rawL;
+
+      let procL = rawL;
+      let procR = rawR;
+      if (applyHp) {
+        const yL = hpAlpha * (this.hpPrevOutL + rawL - this.hpPrevInL);
+        this.hpPrevInL = rawL;
+        this.hpPrevOutL = yL;
+        procL = yL;
+
+        if (hasStereo) {
+          const yR = hpAlpha * (this.hpPrevOutR + rawR - this.hpPrevInR);
+          this.hpPrevInR = rawR;
+          this.hpPrevOutR = yR;
+          procR = yR;
+        } else {
+          procR = yL;
+        }
+      }
+
+      this.inRingL[this.writePos] = procL;
+      this.inRingR[this.writePos] = procR;
+
+      const wetL = this.outRingL[this.readPos];
+      const wetR = hasStereo ? this.outRingR[this.readPos] : wetL;
+
+      this.outRingL[this.readPos] = 0;
+      this.outRingR[this.readPos] = 0;
+
+      this.bypassMix += mixStep * (targetMix - this.bypassMix);
+      const m = this.bypassMix;
+
+      const yOutL = rawL + m * (wetL - rawL);
+      const yOutR = rawR + m * (wetR - rawR);
+
+      outL[i] = Number.isFinite(yOutL) ? yOutL : 0;
+      if (outR) outR[i] = Number.isFinite(yOutR) ? yOutR : 0;
+
+      this.writePos = (this.writePos + 1) & mask;
+      this.readPos = (this.readPos + 1) & mask;
+      this.hopCount++;
+
+      if (this.hopCount >= this.hopSize) {
+        this.hopCount = 0;
+        this.processHop(hasStereo, amount, sensitivity, preserveVoice, rumbleCut);
+      }
     }
 
     return true;
@@ -518,7 +1429,10 @@ class StemlineTrackGateProcessor extends AudioWorkletProcessor {
 }
 
 registerProcessor('stemline-vocal-processor', StemlineVocalProcessor);
+registerProcessor('stemline-track-autopitch', StemlineTrackAutoPitchProcessor);
+registerProcessor('stemline-dynamic-deesser', StemlineDynamicDeEsserProcessor);
 registerProcessor('stemline-track-gate', StemlineTrackGateProcessor);
+registerProcessor('stemline-denoiser', StemlineDenoiserProcessor);
 `;
 
 const registeredContexts = new WeakSet<AudioContext>();
@@ -555,6 +1469,51 @@ export function createTrackGateWorkletNodeSync(ctx: AudioContext): AudioWorkletN
   if (!registeredContexts.has(ctx) || typeof AudioWorkletNode === 'undefined') return null;
   try {
     return new AudioWorkletNode(ctx, 'stemline-track-gate', {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      outputChannelCount: [2],
+    });
+  } catch {
+    return null;
+  }
+}
+
+export function createDenoiserWorkletNodeSync(ctx: AudioContext): AudioWorkletNode | null {
+  if (!registeredContexts.has(ctx) || typeof AudioWorkletNode === 'undefined') return null;
+  try {
+    return new AudioWorkletNode(ctx, 'stemline-denoiser', {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      outputChannelCount: [2],
+    });
+  } catch {
+    return null;
+  }
+}
+
+export function createTrackAutoPitchWorkletNodeSync(
+  ctx: AudioContext,
+  rootKey: RootKey = 'C',
+  scale: ScaleType = 'minor'
+): AudioWorkletNode | null {
+  if (!registeredContexts.has(ctx) || typeof AudioWorkletNode === 'undefined') return null;
+  try {
+    const node = new AudioWorkletNode(ctx, 'stemline-track-autopitch', {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      outputChannelCount: [2],
+    });
+    node.port.postMessage({ scaleClasses: getScalePitchClasses(rootKey, scale) });
+    return node;
+  } catch {
+    return null;
+  }
+}
+
+export function createDynamicDeEsserWorkletNodeSync(ctx: AudioContext): AudioWorkletNode | null {
+  if (!registeredContexts.has(ctx) || typeof AudioWorkletNode === 'undefined') return null;
+  try {
+    return new AudioWorkletNode(ctx, 'stemline-dynamic-deesser', {
       numberOfInputs: 1,
       numberOfOutputs: 1,
       outputChannelCount: [2],

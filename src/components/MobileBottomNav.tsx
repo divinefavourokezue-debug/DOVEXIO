@@ -84,7 +84,8 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   ];
 
   return (
-    <div className="md:hidden shrink-0 border-t border-[#303542] bg-[#151821]/95 backdrop-blur-md">
+    <div className="md:hidden shrink-0 bg-[#151821]/92 backdrop-blur-xl shadow-[0_-10px_30px_-12px_rgba(4,10,28,0.72)]">
+      <div aria-hidden="true" className="h-[1.5px] w-full studio-trim-line opacity-80" />
       {/* Thumb-Zone Mini Transport Strip (Docked cleanly above tabs outside Studio Timeline) */}
       {showMiniTransport && project && (
         <div
@@ -104,9 +105,9 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
             <button
               type="button"
               onClick={onTogglePlay}
-              className={`flex h-9 w-10 items-center justify-center rounded-lg transition-colors ${
+              className={`flex h-9 w-10 items-center justify-center rounded-xl transition-all active:scale-95 ${
                 isPlaying
-                  ? 'bg-[#3B82F6] text-white'
+                  ? 'bg-[#3B82F6] text-white studio-glow-blue'
                   : 'bg-[#20242F] text-[#F1F3F9]'
               }`}
               aria-label={isPlaying ? 'Pause' : 'Play'}
@@ -120,9 +121,9 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
             <button
               type="button"
               onClick={onToggleRecord}
-              className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors ${
+              className={`flex h-9 w-9 items-center justify-center rounded-xl transition-all active:scale-95 ${
                 isRecording
-                  ? 'bg-[#EF4444] text-white'
+                  ? 'bg-[#EF4444] text-white studio-rec-pulse'
                   : 'text-[#EF4444] active:bg-[#EF4444]/15'
               }`}
               aria-label={isRecording ? 'Stop Recording' : 'Record'}
@@ -160,33 +161,32 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
       {/* Primary Thumb-Reach Navigation Tabs */}
       <nav
         aria-label="Mobile studio tabs"
-        className="grid grid-cols-5 items-center px-1 pt-1 pb-[max(0.35rem,env(safe-area-inset-bottom))]"
+        className="studio-mobile-nav-red grid grid-cols-5 items-center gap-1.5 border-t px-1.5 pt-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))]"
       >
         {tabs.map((tab) => {
           const isActive = activeSection === tab.id;
-          const isRed = tab.id === 'vocal' || tab.id === 'beats';
           return (
             <button
               key={tab.id}
               type="button"
               onClick={() => onSelectSection(tab.id)}
-              className={`relative flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl px-1 text-[10px] font-semibold tracking-tight transition-colors whitespace-nowrap ${
-                isActive
-                  ? isRed
-                    ? 'text-[#EF4444] bg-[#EF4444]/12'
-                    : 'text-[#3B82F6] bg-[#3B82F6]/14'
-                  : 'text-[#9299AB] active:bg-[#20242F]'
+              className={`studio-mobile-tab-3d group relative flex min-h-[48px] flex-col items-center justify-center gap-1 overflow-hidden rounded-xl border px-1 text-[10.5px] font-bold tracking-tight transition-all duration-100 select-none touch-manipulation whitespace-nowrap ${
+                isActive ? 'studio-mobile-tab-3d-active' : 'studio-mobile-tab-3d-idle'
               }`}
             >
+              {/* Specular 3D keycap top gloss */}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/18 to-transparent"
+              />
               {isActive && (
                 <span
-                  className={`absolute top-0.5 h-0.5 w-6 rounded-full ${
-                    isRed ? 'bg-[#EF4444]' : 'bg-[#3B82F6]'
-                  }`}
+                  aria-hidden="true"
+                  className="relative z-10 h-[2.5px] w-7 rounded-full bg-white shadow-[0_0_8px_rgba(255,255,255,0.95)]"
                 />
               )}
-              {tab.icon}
-              <span>{tab.label}</span>
+              <span className="relative z-10">{tab.icon}</span>
+              <span className="relative z-10">{tab.label}</span>
             </button>
           );
         })}

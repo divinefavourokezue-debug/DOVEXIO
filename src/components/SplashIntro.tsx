@@ -34,7 +34,7 @@ interface DustMote {
   vx: number;
   vy: number;
   phase: number;
-  hue: 'violet' | 'cyan' | 'white';
+  hue: 'violet' | 'cyan' | 'crimson' | 'white';
 }
 
 export const SplashIntro: React.FC<SplashIntroProps> = ({ onComplete }) => {
@@ -175,7 +175,7 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({ onComplete }) => {
       vx: (Math.random() - 0.5) * 0.008,
       vy: -0.005 - Math.random() * 0.014,
       phase: i * 1.37 + Math.random() * Math.PI * 2,
-      hue: i % 3 === 0 ? 'violet' : i % 3 === 1 ? 'cyan' : 'white',
+      hue: i % 2 === 0 ? 'crimson' : i % 4 === 1 ? 'violet' : 'cyan',
     }));
 
     // Peak-hold memory for the bottom recording frequency analyzer
@@ -321,17 +321,18 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({ onComplete }) => {
             if (age < 0 || age > 3.2) return;
             const p = age / 3.2;
             const radius = 24 + easeOutQuint(p) * maxR * (idx >= 3 ? 1.15 : 0.92);
-            const alpha = (1 - p) * (idx >= 3 ? 0.22 : 0.16) * fadeOut;
+            const alpha = (1 - p) * (idx >= 3 ? 0.34 : 0.26) * fadeOut;
 
             ctx.save();
             ctx.beginPath();
             ctx.ellipse(cx, cy, radius * 1.18, radius * 0.72, 0, 0, Math.PI * 2);
             const rg = ctx.createLinearGradient(cx - radius, cy, cx + radius, cy);
-            rg.addColorStop(0, `rgba(168, 85, 247, ${alpha.toFixed(4)})`);
-            rg.addColorStop(0.5, `rgba(241, 245, 249, ${(alpha * 0.9).toFixed(4)})`);
+            rg.addColorStop(0, `rgba(239, 68, 68, ${alpha.toFixed(4)})`);
+            rg.addColorStop(0.38, `rgba(248, 113, 113, ${(alpha * 0.95).toFixed(4)})`);
+            rg.addColorStop(0.6, `rgba(241, 245, 249, ${(alpha * 0.85).toFixed(4)})`);
             rg.addColorStop(1, `rgba(34, 211, 238, ${alpha.toFixed(4)})`);
             ctx.strokeStyle = rg;
-            ctx.lineWidth = idx === 3 ? 1.2 : 0.85;
+            ctx.lineWidth = idx === 3 ? 1.75 : 1.2;
             ctx.stroke();
             ctx.restore();
           });
@@ -345,30 +346,31 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({ onComplete }) => {
           // Core infinity horizon line (softens behind Act I prelude & logo center)
           const centerQuiet = Math.max(logoReveal * 0.72, preludeOpacity * 0.88);
           const hg = ctx.createLinearGradient(cx - halfSpan, horizonY, cx + halfSpan, horizonY);
-          hg.addColorStop(0, 'rgba(168, 85, 247, 0)');
-          hg.addColorStop(0.18, `rgba(168, 85, 247, ${(0.55 * linePower).toFixed(4)})`);
-          hg.addColorStop(0.5, `rgba(248, 250, 252, ${(0.72 * linePower * (1 - centerQuiet)).toFixed(4)})`);
-          hg.addColorStop(0.82, `rgba(34, 211, 238, ${(0.55 * linePower).toFixed(4)})`);
+          hg.addColorStop(0, 'rgba(239, 68, 68, 0)');
+          hg.addColorStop(0.16, `rgba(239, 68, 68, ${(0.88 * linePower).toFixed(4)})`);
+          hg.addColorStop(0.38, `rgba(248, 113, 113, ${(0.76 * linePower).toFixed(4)})`);
+          hg.addColorStop(0.5, `rgba(248, 250, 252, ${(0.78 * linePower * (1 - centerQuiet)).toFixed(4)})`);
+          hg.addColorStop(0.84, `rgba(34, 211, 238, ${(0.62 * linePower).toFixed(4)})`);
           hg.addColorStop(1, 'rgba(34, 211, 238, 0)');
 
           ctx.beginPath();
           ctx.moveTo(cx - halfSpan, horizonY);
           ctx.lineTo(cx + halfSpan, horizonY);
           ctx.strokeStyle = hg;
-          ctx.lineWidth = 1;
+          ctx.lineWidth = 1.4;
           ctx.stroke();
 
           // Symmetric harmonic silk waves flanking left & right
           if (!prefersReduced) {
             const waveConfigs = [
-              { amp: 24, freq: 0.014, speed: 1.5, alpha: 0.28, width: 1.25 },
-              { amp: 15, freq: 0.022, speed: -1.1, alpha: 0.18, width: 0.9 },
-              { amp: 34, freq: 0.009, speed: 0.85, alpha: 0.12, width: 0.75 },
+              { amp: 24, freq: 0.014, speed: 1.5, alpha: 0.48, width: 1.85 },
+              { amp: 15, freq: 0.022, speed: -1.1, alpha: 0.32, width: 1.25 },
+              { amp: 34, freq: 0.009, speed: 0.85, alpha: 0.22, width: 0.95 },
             ];
 
             // Calm the wave center gently behind both the vocal prelude and the logo lockup
             const centerPresence = Math.max(logoReveal * fadeOut, preludeOpacity * 0.92);
-            waveConfigs.forEach((wc) => {
+            waveConfigs.forEach((wc, wIdx) => {
               ctx.beginPath();
               const steps = 110;
               for (let i = 0; i <= steps; i++) {
@@ -390,10 +392,11 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({ onComplete }) => {
                 else ctx.lineTo(x, y);
               }
               const wg = ctx.createLinearGradient(cx - halfSpan, horizonY, cx + halfSpan, horizonY);
-              wg.addColorStop(0, 'rgba(168, 85, 247, 0)');
-              wg.addColorStop(0.22, `rgba(192, 38, 211, ${(wc.alpha * linePower).toFixed(4)})`);
-              wg.addColorStop(0.5, `rgba(226, 232, 240, ${(wc.alpha * 0.45 * linePower).toFixed(4)})`);
-              wg.addColorStop(0.78, `rgba(34, 211, 238, ${(wc.alpha * linePower).toFixed(4)})`);
+              wg.addColorStop(0, 'rgba(239, 68, 68, 0)');
+              wg.addColorStop(0.2, `rgba(239, 68, 68, ${((wIdx === 1 ? wc.alpha * 1.15 : wc.alpha) * linePower).toFixed(4)})`);
+              wg.addColorStop(0.4, `rgba(248, 113, 113, ${(wc.alpha * 0.92 * linePower).toFixed(4)})`);
+              wg.addColorStop(0.52, `rgba(226, 232, 240, ${(wc.alpha * 0.5 * linePower).toFixed(4)})`);
+              wg.addColorStop(0.8, `rgba(34, 211, 238, ${(wc.alpha * linePower).toFixed(4)})`);
               wg.addColorStop(1, 'rgba(34, 211, 238, 0)');
               ctx.strokeStyle = wg;
               ctx.lineWidth = wc.width;
@@ -406,14 +409,15 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({ onComplete }) => {
             easeOutCubic(range(elapsed, 0, 520)) *
             (1 - easeInOutCubic(range(elapsed, 1650, 2900)));
           if (sparkAlpha > 0.01) {
-            const sg = ctx.createRadialGradient(cx, horizonY, 0, cx, horizonY, 64);
-            sg.addColorStop(0, `rgba(255, 255, 255, ${(0.9 * sparkAlpha).toFixed(4)})`);
-            sg.addColorStop(0.32, `rgba(168, 85, 247, ${(0.45 * sparkAlpha).toFixed(4)})`);
-            sg.addColorStop(0.65, `rgba(34, 211, 238, ${(0.2 * sparkAlpha).toFixed(4)})`);
+            const sg = ctx.createRadialGradient(cx, horizonY, 0, cx, horizonY, 76);
+            sg.addColorStop(0, `rgba(255, 255, 255, ${(0.95 * sparkAlpha).toFixed(4)})`);
+            sg.addColorStop(0.22, `rgba(239, 68, 68, ${(0.84 * sparkAlpha).toFixed(4)})`);
+            sg.addColorStop(0.48, `rgba(220, 38, 38, ${(0.54 * sparkAlpha).toFixed(4)})`);
+            sg.addColorStop(0.72, `rgba(34, 211, 238, ${(0.28 * sparkAlpha).toFixed(4)})`);
             sg.addColorStop(1, 'rgba(2, 2, 5, 0)');
             ctx.fillStyle = sg;
             ctx.beginPath();
-            ctx.arc(cx, horizonY, 64, 0, Math.PI * 2);
+            ctx.arc(cx, horizonY, 76, 0, Math.PI * 2);
             ctx.fill();
           }
         }
@@ -425,15 +429,17 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({ onComplete }) => {
             const px = ((m.x + m.vx * sec) % 1 + 1) % 1;
             const py = ((m.y + m.vy * sec) % 1 + 1) % 1;
             const twinkle = 0.35 + 0.65 * Math.sin(sec * 1.45 + m.phase);
-            const alpha = twinkle * 0.42 * moteVisibility;
+            const alpha = twinkle * 0.58 * moteVisibility;
             ctx.fillStyle =
-              m.hue === 'violet'
-                ? `rgba(192, 132, 252, ${alpha.toFixed(4)})`
-                : m.hue === 'cyan'
-                  ? `rgba(103, 232, 249, ${alpha.toFixed(4)})`
-                  : `rgba(241, 245, 249, ${(alpha * 0.85).toFixed(4)})`;
+              m.hue === 'crimson'
+                ? `rgba(239, 68, 68, ${Math.min(1, alpha * 1.45).toFixed(4)})`
+                : m.hue === 'violet'
+                  ? `rgba(192, 132, 252, ${(alpha * 0.9).toFixed(4)})`
+                  : m.hue === 'cyan'
+                    ? `rgba(103, 232, 249, ${(alpha * 0.9).toFixed(4)})`
+                    : `rgba(241, 245, 249, ${(alpha * 0.85).toFixed(4)})`;
             ctx.beginPath();
-            ctx.arc(px * w, py * h, m.r, 0, Math.PI * 2);
+            ctx.arc(px * w, py * h, m.hue === 'crimson' ? m.r * 1.2 : m.r, 0, Math.PI * 2);
             ctx.fill();
           });
         }
@@ -456,30 +462,32 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({ onComplete }) => {
 
           // Whisper baseline rule
           const baseGrad = ctx.createLinearGradient(startX, baseY, startX + stripW, baseY);
-          baseGrad.addColorStop(0, 'rgba(168, 85, 247, 0)');
-          baseGrad.addColorStop(0.15, `rgba(168, 85, 247, ${(0.34 * eqAlpha).toFixed(4)})`);
-          baseGrad.addColorStop(0.5, `rgba(248, 250, 252, ${(0.38 * eqAlpha).toFixed(4)})`);
-          baseGrad.addColorStop(0.85, `rgba(34, 211, 238, ${(0.34 * eqAlpha).toFixed(4)})`);
+          baseGrad.addColorStop(0, 'rgba(239, 68, 68, 0)');
+          baseGrad.addColorStop(0.14, `rgba(239, 68, 68, ${(0.68 * eqAlpha).toFixed(4)})`);
+          baseGrad.addColorStop(0.38, `rgba(248, 113, 113, ${(0.56 * eqAlpha).toFixed(4)})`);
+          baseGrad.addColorStop(0.54, `rgba(248, 250, 252, ${(0.48 * eqAlpha).toFixed(4)})`);
+          baseGrad.addColorStop(0.86, `rgba(34, 211, 238, ${(0.42 * eqAlpha).toFixed(4)})`);
           baseGrad.addColorStop(1, 'rgba(34, 211, 238, 0)');
           ctx.beginPath();
           ctx.moveTo(startX, baseY);
           ctx.lineTo(startX + stripW, baseY);
           ctx.strokeStyle = baseGrad;
-          ctx.lineWidth = 0.75;
+          ctx.lineWidth = 1.1;
           ctx.stroke();
 
-          // Bar gradient (violet left -> luminous white center -> cyan right)
+          // Bar gradient (bold crimson red left -> bright highlight -> cyan/blue right)
           const barGrad = ctx.createLinearGradient(startX, baseY, startX + stripW, baseY);
-          barGrad.addColorStop(0, `rgba(168, 85, 247, ${(0.78 * eqAlpha).toFixed(4)})`);
-          barGrad.addColorStop(0.45, `rgba(216, 180, 254, ${(0.88 * eqAlpha).toFixed(4)})`);
-          barGrad.addColorStop(0.5, `rgba(248, 250, 252, ${(0.92 * eqAlpha).toFixed(4)})`);
-          barGrad.addColorStop(0.55, `rgba(165, 243, 252, ${(0.88 * eqAlpha).toFixed(4)})`);
-          barGrad.addColorStop(1, `rgba(34, 211, 238, ${(0.78 * eqAlpha).toFixed(4)})`);
+          barGrad.addColorStop(0, `rgba(220, 38, 38, ${(0.95 * eqAlpha).toFixed(4)})`);
+          barGrad.addColorStop(0.38, `rgba(239, 68, 68, ${(0.96 * eqAlpha).toFixed(4)})`);
+          barGrad.addColorStop(0.52, `rgba(248, 250, 252, ${(0.94 * eqAlpha).toFixed(4)})`);
+          barGrad.addColorStop(0.65, `rgba(103, 232, 249, ${(0.88 * eqAlpha).toFixed(4)})`);
+          barGrad.addColorStop(1, `rgba(59, 130, 246, ${(0.84 * eqAlpha).toFixed(4)})`);
 
           const refGrad = ctx.createLinearGradient(startX, baseY, startX + stripW, baseY);
-          refGrad.addColorStop(0, `rgba(168, 85, 247, ${(0.18 * eqAlpha).toFixed(4)})`);
-          refGrad.addColorStop(0.5, `rgba(248, 250, 252, ${(0.18 * eqAlpha).toFixed(4)})`);
-          refGrad.addColorStop(1, `rgba(34, 211, 238, ${(0.18 * eqAlpha).toFixed(4)})`);
+          refGrad.addColorStop(0, `rgba(220, 38, 38, ${(0.32 * eqAlpha).toFixed(4)})`);
+          refGrad.addColorStop(0.38, `rgba(239, 68, 68, ${(0.3 * eqAlpha).toFixed(4)})`);
+          refGrad.addColorStop(0.52, `rgba(248, 250, 252, ${(0.22 * eqAlpha).toFixed(4)})`);
+          refGrad.addColorStop(1, `rgba(34, 211, 238, ${(0.22 * eqAlpha).toFixed(4)})`);
 
           // Dynamic vocal syllable phrasing envelope
           const syllable =
@@ -529,12 +537,12 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({ onComplete }) => {
             if (!prefersReduced && peakHold[i] > 0.08) {
               const py = baseY - peakHold[i] * maxBarH - 3.5;
               ctx.fillStyle =
-                u < 0.46
-                  ? `rgba(216, 180, 254, ${(0.82 * eqAlpha).toFixed(4)})`
-                  : u > 0.54
-                    ? `rgba(103, 232, 249, ${(0.82 * eqAlpha).toFixed(4)})`
-                    : `rgba(255, 255, 255, ${(0.9 * eqAlpha).toFixed(4)})`;
-              ctx.fillRect(x, py, barW, 1.5);
+                u < 0.48
+                  ? `rgba(239, 68, 68, ${(0.95 * eqAlpha).toFixed(4)})`
+                  : u > 0.56
+                    ? `rgba(103, 232, 249, ${(0.88 * eqAlpha).toFixed(4)})`
+                    : `rgba(255, 255, 255, ${(0.94 * eqAlpha).toFixed(4)})`;
+              ctx.fillRect(x, py, barW, 1.8);
             }
           }
 
@@ -582,13 +590,13 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({ onComplete }) => {
       aria-label="DOVEXIO BY D.VORTEXX opening sequence"
       className="fixed inset-0 z-[100] flex flex-col items-center justify-center overflow-hidden bg-[#020205] text-[#F8FAFC] select-none"
     >
-      {/* Subtle Filmic Grain & Deep Acoustic Chamber Vignette */}
+      {/* Subtle Filmic Grain & Deep Acoustic Chamber Vignette with bold red glow */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0"
         style={{
           background:
-            'radial-gradient(ellipse 75% 68% at 50% 48%, rgba(28, 18, 56, 0.28) 0%, rgba(4, 6, 14, 0.65) 58%, #020205 100%)',
+            'radial-gradient(ellipse 62% 52% at 24% 46%, rgba(239, 68, 68, 0.34), transparent 70%), radial-gradient(ellipse 52% 44% at 84% 78%, rgba(220, 38, 38, 0.28), transparent 70%), radial-gradient(ellipse 75% 68% at 50% 48%, rgba(30, 14, 38, 0.32) 0%, rgba(4, 6, 14, 0.68) 58%, #020205 100%)',
         }}
       />
       <div aria-hidden="true" className="pointer-events-none absolute inset-0 splash-film-grain" />
@@ -606,14 +614,14 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({ onComplete }) => {
         style={{ opacity: 0 }}
         className="pointer-events-none fixed top-9 sm:top-12 left-0 right-0 flex items-center justify-center gap-4 px-6"
       >
-        <span className="h-px w-8 sm:w-14 bg-gradient-to-r from-transparent to-[#A855F7]/65" />
+        <span className="h-[1.5px] w-10 sm:w-16 bg-gradient-to-r from-transparent via-[#EF4444] to-[#F87171]" />
         <span
-          className="font-mono text-[10px] sm:text-[11px] font-medium uppercase tracking-[0.42em] text-[#CBD5E1]/85"
+          className="font-mono text-[10px] sm:text-[11px] font-medium uppercase tracking-[0.42em] text-[#CBD5E1]/90"
           style={{ fontStyle: 'normal' }}
         >
           D.VORTEXX
         </span>
-        <span className="h-px w-8 sm:w-14 bg-gradient-to-l from-transparent to-[#22D3EE]/65" />
+        <span className="h-[1.5px] w-10 sm:w-16 bg-gradient-to-l from-transparent via-[#EF4444] to-[#22D3EE]" />
       </div>
 
       {/* Act I — Minimal Studio Condenser & Vocal Recording Prelude (0.0s – 2.55s) */}
@@ -630,7 +638,7 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({ onComplete }) => {
             height="62"
             viewBox="0 0 44 62"
             fill="none"
-            className="drop-shadow-[0_0_18px_rgba(168,85,247,0.35)]"
+            className="drop-shadow-[0_0_24px_rgba(239,68,68,0.7)]"
           >
             <rect
               x="14"
@@ -639,23 +647,24 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({ onComplete }) => {
               height="28"
               rx="8"
               stroke="url(#splashMicGrad)"
-              strokeWidth="1.2"
+              strokeWidth="1.5"
             />
-            <line x1="17.5" y1="15" x2="26.5" y2="15" stroke="#E2E8F0" strokeOpacity="0.45" strokeWidth="1" strokeLinecap="round" />
-            <line x1="17.5" y1="20" x2="26.5" y2="20" stroke="#E2E8F0" strokeOpacity="0.45" strokeWidth="1" strokeLinecap="round" />
-            <line x1="17.5" y1="25" x2="26.5" y2="25" stroke="#E2E8F0" strokeOpacity="0.45" strokeWidth="1" strokeLinecap="round" />
+            <line x1="17.5" y1="15" x2="26.5" y2="15" stroke="#FCA5A5" strokeOpacity="0.72" strokeWidth="1.1" strokeLinecap="round" />
+            <line x1="17.5" y1="20" x2="26.5" y2="20" stroke="#FCA5A5" strokeOpacity="0.72" strokeWidth="1.1" strokeLinecap="round" />
+            <line x1="17.5" y1="25" x2="26.5" y2="25" stroke="#FCA5A5" strokeOpacity="0.72" strokeWidth="1.1" strokeLinecap="round" />
             <path
               d="M9 24.5C9 32.5 14.8 39 22 39C29.2 39 35 32.5 35 24.5"
               stroke="url(#splashMicGrad)"
-              strokeWidth="1.2"
+              strokeWidth="1.5"
               strokeLinecap="round"
             />
-            <line x1="22" y1="39" x2="22" y2="52" stroke="url(#splashMicGrad)" strokeWidth="1.2" strokeLinecap="round" />
-            <line x1="14" y1="52" x2="30" y2="52" stroke="#94A3B8" strokeOpacity="0.7" strokeWidth="1.2" strokeLinecap="round" />
+            <line x1="22" y1="39" x2="22" y2="52" stroke="url(#splashMicGrad)" strokeWidth="1.5" strokeLinecap="round" />
+            <line x1="14" y1="52" x2="30" y2="52" stroke="#EF4444" strokeOpacity="0.85" strokeWidth="1.4" strokeLinecap="round" />
             <defs>
               <linearGradient id="splashMicGrad" x1="8" y1="6" x2="36" y2="52" gradientUnits="userSpaceOnUse">
-                <stop stopColor="#C084FC" />
-                <stop offset="0.52" stopColor="#F8FAFC" />
+                <stop stopColor="#EF4444" />
+                <stop offset="0.38" stopColor="#F87171" />
+                <stop offset="0.65" stopColor="#F8FAFC" />
                 <stop offset="1" stopColor="#22D3EE" />
               </linearGradient>
             </defs>
@@ -685,15 +694,16 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({ onComplete }) => {
 
       {/* Seamless Floating Logo Stage — Zero Boxes, Zero Duplicate Wordmarks */}
       <div className="relative z-10 flex flex-col items-center justify-center px-6">
-        {/* Soft Dual-Tone Violet → Cyan Atmospheric Halo behind Artwork */}
+        {/* Bold Crimson Red → Blue/Cyan Atmospheric Halo behind Artwork */}
         <div
           ref={haloRef}
           aria-hidden="true"
           style={{ opacity: 0 }}
           className="pointer-events-none absolute inset-0 flex items-center justify-center"
         >
-          <div className="splash-ambient-breath absolute -ml-28 sm:-ml-44 h-[260px] w-[300px] sm:h-[360px] sm:w-[440px] rounded-full bg-[#A855F7]/24 blur-[95px]" />
-          <div className="splash-ambient-breath absolute ml-28 sm:ml-44 h-[240px] w-[280px] sm:h-[340px] sm:w-[400px] rounded-full bg-[#22D3EE]/20 blur-[95px]" />
+          <div className="splash-ambient-breath absolute -ml-28 sm:-ml-44 h-[280px] w-[320px] sm:h-[380px] sm:w-[460px] rounded-full bg-[#EF4444]/44 blur-[95px]" />
+          <div className="splash-ambient-breath absolute mt-12 h-[240px] w-[280px] sm:h-[320px] sm:w-[380px] rounded-full bg-[#DC2626]/34 blur-[85px]" />
+          <div className="splash-ambient-breath absolute ml-28 sm:ml-44 h-[240px] w-[280px] sm:h-[340px] sm:w-[400px] rounded-full bg-[#22D3EE]/24 blur-[95px]" />
         </div>
 
         {/* Pure-Black Blended Logo Lockup with Radial Edge Feather */}
@@ -727,7 +737,7 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({ onComplete }) => {
           style={{ opacity: 0 }}
           className="mt-1 sm:-mt-3 flex flex-col items-center gap-2.5 text-center"
         >
-          <span className="h-px w-12 bg-gradient-to-r from-[#A855F7]/55 via-white/40 to-[#22D3EE]/55" />
+          <span className="h-[2px] w-20 bg-gradient-to-r from-[#EF4444] via-[#F87171] to-[#22D3EE] shadow-[0_0_12px_rgba(239,68,68,0.6)]" />
 
           <div className="relative h-7 w-[min(88vw,440px)] overflow-hidden">
             <p
@@ -841,15 +851,15 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({ onComplete }) => {
         </button>
       </div>
 
-      {/* Razor-Thin 1px Edge-to-Edge Horizon Progress Rail */}
+      {/* Razor-Thin 2px Edge-to-Edge Horizon Progress Rail */}
       <div
         aria-hidden="true"
-        className="fixed inset-x-0 bottom-0 h-[1.5px] bg-white/[0.06]"
+        className="fixed inset-x-0 bottom-0 h-[2px] bg-white/[0.08]"
       >
         <div
           ref={progressBarRef}
           style={{ transform: 'scaleX(0)' }}
-          className="h-full w-full origin-left bg-gradient-to-r from-[#A855F7] via-[#F8FAFC] to-[#22D3EE]"
+          className="h-full w-full origin-left bg-gradient-to-r from-[#DC2626] via-[#EF4444] to-[#22D3EE] shadow-[0_0_10px_rgba(239,68,68,0.7)]"
         />
       </div>
     </div>

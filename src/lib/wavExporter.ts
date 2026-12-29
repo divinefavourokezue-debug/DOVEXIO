@@ -9,6 +9,9 @@ import {
 import { applyOfflineMasterFinalizer } from './masterDspWorklet';
 import { measureAudioBufferBS1770 } from './loudness';
 import { buildFxDspChain } from './fxDspChain';
+import { applyOfflineAutoPitchTrackEffect } from './pitchCorrector';
+import { createDefaultAutoPitchSettings } from './autoPitchCatalog';
+import { applyOfflineDenoise, DenoiseOptions } from './denoiser';
 
 function findProjectDurationBeats(project: Project): number {
   let maxEnd = project.loopEnabled ? project.loopEndBeat : 16;
@@ -300,6 +303,7 @@ export async function renderProjectOffline(
     }
 
     const allOff = Boolean(track.fxAllBypassed);
+    const denoiseOff = allOff || Boolean(track.fxBypass?.denoise);
     const gateOff = allOff || Boolean(track.fxBypass?.gate);
     const eqOff = allOff || Boolean(track.fxBypass?.eq);
     const compOff = allOff || Boolean(track.fxBypass?.comp);
@@ -327,11 +331,14 @@ export async function renderProjectOffline(
     tHigh.frequency.value = 6000;
     tHigh.gain.value = eqOff ? 0 : track.eq.highGain;
 
+    const hasDynamicDeEsser =
+      !allOff && Boolean(track.fxChain?.some((s) => s.enabled && s.effectId === 'deesser'));
     const deEss = ctx.createBiquadFilter();
     deEss.type = 'peaking';
-    deEss.Q.value = 3.2;
+    deEss.Q.value = 2.2;
     deEss.frequency.value = track.vocal?.deEssFreq ?? 6800;
-    deEss.gain.value = colorOff ? 0 : track.vocal?.deEssGain ?? 0;
+    deEss.gain.value =
+      colorOff || hasDynamicDeEsser ? 0 : Math.max(-4.5, track.vocal?.deEssGain ?? 0);
 
     const drive = ctx.createWaveShaper();
     const satAmt = colorOff ? 0 : Math.min(1, (track.vocal?.drive ?? 0) + (track.fx?.saturation ?? 0));
@@ -355,8 +362,8 @@ export async function renderProjectOffline(
     const compTrim = ctx.createGain();
     if (!compOff && track.comp.enabled) {
       const excessGainDb = Math.min(
-        7.5,
-        Math.max(0, -track.comp.threshold - 10) * (1 - 1 / Math.max(1.1, track.comp.ratio)) * 0.38
+        10,
+        Math.max(0, -track.comp.threshold - 6) * (1 - 1 / Math.max(1.05, track.comp.ratio)) * 0.48
       );
       compTrim.gain.value = dbToGain(-excessGainDb);
     } else {
@@ -412,14 +419,56 @@ export async function renderProjectOffline(
       }
     }
 
+    const scaleForAp: 'major' | 'minor' | 'chromatic' =
+      project.scale === 'major'
+        ? 'major'
+        : project.scale === 'chromatic'
+          ? 'chromatic'
+          : 'minor';
     const activeAutoPitch =
-      !allOff && track.vocal?.autoPitch && track.vocal.pitchCorrectEnabled
-        ? track.vocal.autoPitch
+      !allOff && track.vocal?.pitchCorrectEnabled
+        ? (track.vocal.autoPitch ?? {
+            ...createDefaultAutoPitchSettings('classic', project.rootKey, scaleForAp),
+            retuneSpeed: track.vocal.retuneSpeed ?? 0.22,
+            wetDry: track.vocal.pitchMix ?? 0.88,
+            strength: Math.max(0.62, track.vocal.pitchMix ?? 0.88),
+          })
         : undefined;
+    const hasActiveChain =
+      !allOff && (Boolean(track.fxChain?.some((s) => s.enabled)) || Boolean(activeAutoPitch));
+    const autoVocalClean = track.type === 'vocal' && hasActiveChain && !track.fxBypass?.gate;
+    const gateActive = !gateOff && (Boolean(track.gate?.enabled) || autoVocalClean);
+    const gateThresholdDb = track.gate?.enabled ? (track.gate.thresholdDb ?? -52) : -52;
+    const gateReleaseMs = track.gate?.enabled ? (track.gate.releaseMs ?? 220) : 220;
+
+    // Merge track pre-stage denoiser + any active 'denoiser' slot in fxChain into a single lossless STFT pass
+    const rackDenoiserSlot = !allOff
+      ? track.fxChain?.find((s) => s.enabled && s.effectId === 'denoiser')
+      : undefined;
+    const trackDenoiserActive = !denoiseOff && Boolean(track.denoiser?.enabled);
+    let effectiveDenoise: DenoiseOptions | null = null;
+    if (trackDenoiserActive || rackDenoiserSlot) {
+      const a1 = trackDenoiserActive ? (track.denoiser?.amount ?? 0.65) : 0;
+      const a2 = rackDenoiserSlot ? (rackDenoiserSlot.params.amount ?? 0.65) : 0;
+      const s1 = trackDenoiserActive ? (track.denoiser?.sensitivity ?? 0.55) : 0;
+      const s2 = rackDenoiserSlot ? (rackDenoiserSlot.params.sensitivity ?? 0.55) : 0;
+      const p1 = trackDenoiserActive ? (track.denoiser?.preserveVoice ?? 0.72) : 0;
+      const p2 = rackDenoiserSlot ? (rackDenoiserSlot.params.preserveVoice ?? 0.72) : 0;
+      effectiveDenoise = {
+        amount: Math.min(1, 1 - (1 - a1) * (1 - a2)),
+        sensitivity: Math.max(s1, s2),
+        preserveVoice: trackDenoiserActive && rackDenoiserSlot ? Math.max(p1, p2) : p1 || p2,
+        rumbleCut:
+          (trackDenoiserActive && track.denoiser?.rumbleCut !== false) ||
+          Boolean(rackDenoiserSlot && (rackDenoiserSlot.params.rumbleCut ?? 1) >= 0.5),
+      };
+    }
+
     const fxChainNode =
       !allOff && ((track.fxChain?.some((s) => s.enabled)) || Boolean(activeAutoPitch))
         ? buildFxDspChain(ctx, track.fxChain, track.fxMix ?? 1, activeAutoPitch)
         : null;
+    const tunedClipCache = new Map<string, AudioBuffer>();
 
     if (fxChainNode) {
       compTrim.connect(fxChainNode.input);
@@ -504,10 +553,23 @@ export async function renderProjectOffline(
       } else if (clip.type === 'audio' && clip.audio) {
         const rawBuf = assetBuffers.get(clip.audio.assetId);
         if (!rawBuf) continue;
-        const buf =
-          !gateOff && track.gate?.enabled
-            ? applyOfflineNoiseGate(ctx, rawBuf, track.gate.thresholdDb, track.gate.releaseMs)
+        const denoiseSig = effectiveDenoise
+          ? `${effectiveDenoise.amount.toFixed(2)}_${effectiveDenoise.sensitivity.toFixed(2)}_${effectiveDenoise.preserveVoice.toFixed(2)}_${effectiveDenoise.rumbleCut ? 1 : 0}`
+          : '0';
+        const cacheKey = `${clip.audio.assetId}:${denoiseSig}:${gateActive ? `${gateThresholdDb}_${gateReleaseMs}` : 0}:${activeAutoPitch ? 1 : 0}`;
+        let buf = tunedClipCache.get(cacheKey);
+        if (!buf) {
+          const denoisedBuf = effectiveDenoise
+            ? applyOfflineDenoise(rawBuf, effectiveDenoise).buffer
             : rawBuf;
+          const gatedBuf = gateActive
+            ? applyOfflineNoiseGate(ctx, denoisedBuf, gateThresholdDb, gateReleaseMs)
+            : denoisedBuf;
+          buf = activeAutoPitch
+            ? applyOfflineAutoPitchTrackEffect(gatedBuf, activeAutoPitch)
+            : gatedBuf;
+          tunedClipCache.set(cacheKey, buf);
+        }
         const src = ctx.createBufferSource();
         src.buffer = buf;
         const rate = clip.audio.playbackRate || 1;
@@ -538,7 +600,7 @@ export async function renderProjectOffline(
             g.gain.linearRampToValueAtTime(0.0001, startSec + durSec);
           }
           src.connect(g).connect(input);
-          src.start(startSec, offsetSec, bufferDurSec);
+          src.start(startSec, offsetSec, durSec);
         }
       }
     }

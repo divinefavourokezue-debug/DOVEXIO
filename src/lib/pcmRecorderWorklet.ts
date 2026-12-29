@@ -32,10 +32,12 @@ class StemlinePcmRecorder extends AudioWorkletProcessor {
     }
     this.fill = 0;
 
-    // 28 Hz 1-pole DC / subsonic rumble blocker
+    // 2-pole cascaded 28 Hz DC / subsonic rumble & desk-thump blocker
     this.hpAlpha = Math.exp((-2 * Math.PI * 28) / sampleRate);
-    this.hpPrevX = 0;
-    this.hpPrevY = 0;
+    this.hpPrevX1 = 0;
+    this.hpPrevY1 = 0;
+    this.hpPrevX2 = 0;
+    this.hpPrevY2 = 0;
     this.smoothGain = 1.0;
 
     this.port.onmessage = (ev) => {
@@ -43,8 +45,10 @@ class StemlinePcmRecorder extends AudioWorkletProcessor {
       if (!msg) return;
       if (msg.type === 'start') {
         this.fill = 0;
-        this.hpPrevX = 0;
-        this.hpPrevY = 0;
+        this.hpPrevX1 = 0;
+        this.hpPrevY1 = 0;
+        this.hpPrevX2 = 0;
+        this.hpPrevY2 = 0;
         this.recording = true;
       } else if (msg.type === 'stop') {
         this.recording = false;
@@ -89,10 +93,12 @@ class StemlinePcmRecorder extends AudioWorkletProcessor {
     const ch0 = input[0];
     const ch1 = input.length > 1 && input[1] ? input[1] : null;
     const targetGain = parameters.inputGain[0];
-    const gainCoeff = 0.015;
+    const gainCoeff = 0.008;
     const hpAlpha = this.hpAlpha;
-    let prevX = this.hpPrevX;
-    let prevY = this.hpPrevY;
+    let prevX1 = this.hpPrevX1;
+    let prevY1 = this.hpPrevY1;
+    let prevX2 = this.hpPrevX2;
+    let prevY2 = this.hpPrevY2;
     let g = this.smoothGain;
 
     const len = ch0.length;
@@ -111,20 +117,23 @@ class StemlinePcmRecorder extends AudioWorkletProcessor {
           raw = 0.5 * (raw + r);
         }
 
-        // Remove DC bias & subsonic handling thumps
-        const hp = hpAlpha * (prevY + raw - prevX);
-        prevX = raw;
-        prevY = hp;
+        // 2-pole DC bias & subsonic handling-thump removal (preserves full vocal warmth)
+        const hp1 = hpAlpha * (prevY1 + raw - prevX1);
+        prevX1 = raw;
+        prevY1 = hp1;
+        const hp2 = hpAlpha * (prevY2 + hp1 - prevX2);
+        prevX2 = hp1;
+        prevY2 = hp2;
 
-        // Smooth input gain
+        // Ultra-smooth anti-zipper input gain
         g += (targetGain - g) * gainCoeff;
-        let s = hp * g;
+        let s = hp2 * g;
 
-        // Soft-knee peak guard above 0.90 FS avoids harsh digital crack/clip on loud singing
+        // C1-smooth soft-knee peak guard above 0.88 FS prevents harsh clip on loud singing
         const ax = s < 0 ? -s : s;
-        if (ax > 0.9) {
+        if (ax > 0.88) {
           const sign = s < 0 ? -1 : 1;
-          s = sign * (0.9 + 0.09 * Math.tanh((ax - 0.9) * 8.0));
+          s = sign * (0.88 + 0.11 * Math.tanh((ax - 0.88) * 8.5));
         }
 
         dst[base + i] = s;
@@ -136,8 +145,10 @@ class StemlinePcmRecorder extends AudioWorkletProcessor {
       }
     }
 
-    this.hpPrevX = prevX;
-    this.hpPrevY = prevY;
+    this.hpPrevX1 = prevX1;
+    this.hpPrevY1 = prevY1;
+    this.hpPrevX2 = prevX2;
+    this.hpPrevY2 = prevY2;
     this.smoothGain = g;
     return true;
   }
@@ -282,14 +293,16 @@ export async function createPcmRecorderNode(ctx: AudioContext): Promise<PcmCaptu
           for (let i = 0; i < outSamples; i++) dest[i] -= mean;
         }
 
-        // Micro edge fades (8 ms in, 12 ms out) guarantee zero start/end click or pop
+        // Equal-power raised-cosine S-curve fades (8 ms in, 12 ms out) for zero-click take edges
         const fadeInSamples = Math.min(Math.floor(outSamples * 0.2), Math.floor(audioCtx.sampleRate * 0.008));
         const fadeOutSamples = Math.min(Math.floor(outSamples * 0.2), Math.floor(audioCtx.sampleRate * 0.012));
         for (let i = 0; i < fadeInSamples; i++) {
-          dest[i] *= i / Math.max(1, fadeInSamples);
+          const t = i / Math.max(1, fadeInSamples);
+          dest[i] *= 0.5 * (1 - Math.cos(Math.PI * t));
         }
         for (let i = 0; i < fadeOutSamples; i++) {
-          dest[outSamples - 1 - i] *= i / Math.max(1, fadeOutSamples);
+          const t = i / Math.max(1, fadeOutSamples);
+          dest[outSamples - 1 - i] *= 0.5 * (1 - Math.cos(Math.PI * t));
         }
 
         // Measure final peak

@@ -85,30 +85,30 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
   return (
     <aside
       aria-label="Primary studio navigation"
-      className={`hidden md:flex shrink-0 flex-col border-r border-[#303542] bg-[#151821] transition-[width] duration-200 select-none ${
-        collapsed ? 'w-[68px]' : 'w-[232px]'
+      className={`hidden md:flex shrink-0 flex-col border-r border-[#303542] bg-[#151821] bg-[radial-gradient(ellipse_110%_38%_at_0%_100%,rgba(239,68,68,0.16),transparent_70%),linear-gradient(180deg,#152B5C_0%,#10224A_52%,#0D1C3F_100%)] transition-[width] duration-200 select-none ${
+        collapsed ? 'w-[68px]' : 'w-[236px]'
       }`}
     >
       {/* Brand Bar */}
-      <div className="flex h-13 shrink-0 items-center justify-between border-b border-[#303542] px-3">
+      <div className="relative flex h-14 shrink-0 items-center justify-between border-b border-[#303542]/85 px-3">
         <button
           type="button"
           onClick={() => onSelectSection('home')}
           className="flex items-center gap-2.5 min-w-0 text-left group"
           title="DOVEXIO BY D.VORTEXX — Record. Mix. Master."
         >
-          <StemlineLogo size="md" className="group-hover:border-[#3B82F6]/70 transition-colors" />
+          <StemlineLogo size="md" className="group-hover:border-[#3B82F6]/80 transition-colors" />
           {!collapsed && (
             <div className="min-w-0">
-              <div className="font-display text-sm font-bold tracking-wider text-[#F1F3F9] truncate">
+              <div className="font-display text-[15px] font-extrabold tracking-[0.06em] text-[#F1F3F9] truncate leading-none">
                 DOVEXIO
               </div>
-              <div className="text-[9px] font-semibold tracking-[0.14em] text-[#9299AB] truncate">
+              <div className="mt-1 text-[9px] font-semibold tracking-[0.18em] text-[#9299AB] truncate leading-none">
                 BY D.VORTEXX
               </div>
-              <div className="mt-0.5 flex items-center gap-1">
-                <span className="h-0.5 w-3.5 rounded-full bg-[#EF4444]" />
-                <span className="h-0.5 w-5 rounded-full bg-[#3B82F6]" />
+              <div className="mt-1.5 flex items-center gap-1">
+                <span className="h-[2px] w-4 rounded-full bg-[#EF4444] shadow-[0_0_6px_rgba(239,68,68,0.6)]" />
+                <span className="h-[2px] w-6 rounded-full bg-[#3B82F6] shadow-[0_0_6px_rgba(59,130,246,0.6)]" />
               </div>
             </div>
           )}
@@ -117,7 +117,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
         <button
           type="button"
           onClick={onToggleCollapse}
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9] transition-colors"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9] transition-colors"
           title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
         >
@@ -126,31 +126,33 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
       </div>
 
       {/* Quick Command Search Trigger */}
-      <div className="px-2.5 pt-2.5">
+      <div className="px-2.5 pt-3">
         <button
           type="button"
           onClick={onOpenCommandPalette}
-          className={`flex w-full items-center rounded-lg border border-[#303542] bg-[#0B0D12] text-xs text-[#9299AB] hover:border-[#3B82F6]/70 hover:text-[#F1F3F9] transition-colors ${
-            collapsed ? 'h-9 justify-center px-0' : 'h-8 justify-between px-2.5'
+          className={`group flex w-full items-center rounded-xl border border-[#303542]/90 bg-[#0B0D12] text-xs font-medium text-[#9299AB] shadow-[inset_0_1px_2px_rgba(0,0,0,0.4)] hover:border-[#3B82F6]/65 hover:text-[#F1F3F9] transition-colors ${
+            collapsed ? 'h-9 justify-center px-0' : 'h-8.5 justify-between px-2.5'
           }`}
           title="Quick Command Palette (Ctrl/Cmd + K)"
         >
           <span className="flex items-center gap-2 whitespace-nowrap">
-            <Command className="h-3.5 w-3.5 text-[#3B82F6]" />
+            <Command className="h-3.5 w-3.5 text-[#3B82F6] transition-transform duration-150 group-hover:scale-110" />
             {!collapsed && <span>Quick actions</span>}
           </span>
           {!collapsed && (
-            <kbd className="font-mono text-[10px] text-[#646D82]">Ctrl+K</kbd>
+            <kbd className="rounded-md border border-[#303542] bg-[#151821] px-1.5 py-0.5 font-mono text-[9px] font-medium text-[#9299AB]">
+              Ctrl K
+            </kbd>
           )}
         </button>
       </div>
 
       {/* Grouped Navigation */}
-      <nav className="flex-1 overflow-y-auto studio-scroll px-2.5 py-3 space-y-4">
+      <nav className="flex-1 overflow-y-auto studio-scroll px-2.5 py-3.5 space-y-5">
         {NAV_GROUPS.map((group) => (
-          <div key={group.label} className="space-y-1">
+          <div key={group.label} className="space-y-0.5">
             {!collapsed && (
-              <div className="px-2.5 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#646D82]">
+              <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#646D82]">
                 {group.label}
               </div>
             )}
@@ -163,25 +165,35 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                   type="button"
                   onClick={() => onSelectSection(item.id)}
                   title={item.label}
-                  className={`flex w-full items-center rounded-lg text-xs font-medium transition-all duration-150 whitespace-nowrap ${
-                    collapsed ? 'h-9 justify-center px-0' : 'h-9 gap-2.5 px-2.5'
+                  className={`relative flex w-full items-center rounded-xl text-[12.5px] transition-colors duration-150 whitespace-nowrap ${
+                    collapsed ? 'h-9.5 justify-center px-0' : 'h-9 gap-2.5 px-2.5'
                   } ${
                     isActive
                       ? isRed
-                        ? 'bg-[#EF4444]/14 text-[#F1F3F9] border border-[#EF4444]/45'
-                        : 'bg-[#3B82F6]/16 text-[#F1F3F9] border border-[#3B82F6]/50'
-                      : 'text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9] border border-transparent'
+                        ? 'bg-gradient-to-r from-[#EF4444]/18 to-[#EF4444]/5 font-semibold text-[#F1F3F9]'
+                        : 'bg-gradient-to-r from-[#3B82F6]/20 to-[#3B82F6]/5 font-semibold text-[#F1F3F9]'
+                      : 'font-medium text-[#9299AB] hover:bg-[#20242F]/75 hover:text-[#F1F3F9]'
                   }`}
                 >
+                  {isActive && (
+                    <span
+                      aria-hidden="true"
+                      className={`absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full ${
+                        isRed
+                          ? 'bg-[#EF4444] shadow-[0_0_8px_rgba(239,68,68,0.85)]'
+                          : 'bg-[#3B82F6] shadow-[0_0_8px_rgba(59,130,246,0.85)]'
+                      }`}
+                    />
+                  )}
                   <span
                     className={
                       isActive
                         ? isRed
-                          ? 'text-[#EF4444]'
-                          : 'text-[#3B82F6]'
+                          ? 'text-[#F87171]'
+                          : 'text-[#60A5FA]'
                         : isRed
-                          ? 'text-[#EF4444]/80'
-                          : 'text-[#3B82F6]/80'
+                          ? 'text-[#EF4444]/75'
+                          : 'text-[#3B82F6]/75'
                     }
                   >
                     {item.icon}

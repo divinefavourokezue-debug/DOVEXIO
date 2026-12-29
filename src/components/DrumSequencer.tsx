@@ -171,7 +171,7 @@ export const DrumSequencer: React.FC<DrumSequencerProps> = ({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[#0B0D12]">
+    <div className="flex h-full min-h-0 flex-col studio-blue-stage">
       {/* Drum Toolbar */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#303542] bg-[#151821] px-3 py-2">
         <div className="flex items-center gap-2 flex-wrap">

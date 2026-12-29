@@ -292,25 +292,106 @@ interface PresetBlueprint {
 }
 
 function buildPreset(bp: PresetBlueprint, index: number): EnhancedFxPreset {
+  const hasChainEq = bp.chain.some(
+    (s) =>
+      s.enabled &&
+      (s.effectId === 'visual_eq' ||
+        s.effectId === 'eq3_m' ||
+        s.effectId === 'graphic_eq' ||
+        s.effectId === 'ok_brighter')
+  );
+  const hasChainComp = bp.chain.some(
+    (s) =>
+      s.enabled &&
+      (s.effectId === 'compressor' ||
+        s.effectId === 'digi_comp' ||
+        s.effectId === 'teclab_ba2a' ||
+        s.effectId === 'fbk_compressor' ||
+        s.effectId === 'multiband_comp' ||
+        s.effectId === 'ok_leveller')
+  );
+  const hasChainReverb = bp.chain.some(
+    (s) =>
+      s.enabled &&
+      (s.effectId === 'vocal_verb' ||
+        s.effectId === 'studio_reverb' ||
+        s.effectId === 'space_maker' ||
+        s.effectId === 'shimmer' ||
+        s.effectId === 'spring_reverb' ||
+        s.effectId === 'ok_room')
+  );
+  const hasChainDelay = bp.chain.some(
+    (s) =>
+      s.enabled &&
+      (s.effectId === 'd_delay' ||
+        s.effectId === 'd_delay_pro' ||
+        s.effectId === 'filter_echo' ||
+        s.effectId === 'delay')
+  );
+  const hasChainSat = bp.chain.some(
+    (s) =>
+      s.enabled &&
+      (s.effectId === 'tape_simulator' ||
+        s.effectId === 'bl_driver' ||
+        s.effectId === 'valve_screamer' ||
+        s.effectId === 'exciter')
+  );
+  const hasChainChorus = bp.chain.some(
+    (s) =>
+      s.enabled &&
+      (s.effectId === 'dimension_b' ||
+        s.effectId === 'st_chorus' ||
+        s.effectId === 'stereo_spreader')
+  );
+
+  // When an FX rack slot already provides sculpted EQ, keep pre-rack track.eq as a clean
+  // mud-carving prep curve (preserving intentional telephone/dark cuts when highGain < 0).
+  const rawHigh = bp.eq.highGain ?? 1.8;
+  const rawMid = bp.eq.midGain ?? 0;
   const eq: TrackEQ = {
     highPassFreq: bp.eq.highPassFreq ?? 95,
-    lowGain: bp.eq.lowGain ?? 0,
-    midFreq: bp.eq.midFreq ?? 2200,
-    midGain: bp.eq.midGain ?? 0,
-    highGain: bp.eq.highGain ?? 2,
+    lowGain: hasChainEq
+      ? Math.max(-2.5, Math.min(1.0, (bp.eq.lowGain ?? 0) * 0.45))
+      : Math.max(-4.5, Math.min(2.5, bp.eq.lowGain ?? 0)),
+    midFreq: hasChainEq && rawMid >= 0 ? 380 : bp.eq.midFreq ?? 2200,
+    midGain: hasChainEq
+      ? rawMid < 0
+        ? Math.max(-2.4, rawMid * 0.7)
+        : bp.category === 'vocals'
+          ? -1.4
+          : Math.min(1.2, rawMid * 0.35)
+      : Math.max(-3.0, Math.min(3.5, rawMid)),
+    highGain: hasChainEq
+      ? rawHigh < 0
+        ? Math.max(-5.5, rawHigh * 0.85)
+        : Math.min(0.8, rawHigh * 0.22)
+      : Math.min(2.8, rawHigh),
   };
+
+  // Prevent double-slamming transients when the FX chain already includes compression
+  const rawThresh = bp.comp.threshold ?? -20;
+  const rawRatio = bp.comp.ratio ?? 3.8;
   const comp: TrackComp = {
     enabled: bp.comp.enabled ?? true,
-    threshold: bp.comp.threshold ?? -20,
-    ratio: bp.comp.ratio ?? 3.8,
-    attack: bp.comp.attack ?? 0.01,
-    release: bp.comp.release ?? 0.14,
+    threshold: hasChainComp ? Math.max(-16, rawThresh + 5) : Math.max(-22, rawThresh),
+    ratio: hasChainComp ? Math.max(1.6, Math.min(2.2, rawRatio * 0.48)) : Math.min(4.6, rawRatio),
+    attack: hasChainComp ? Math.max(0.015, bp.comp.attack ?? 0.015) : bp.comp.attack ?? 0.01,
+    release: bp.comp.release ?? 0.15,
   };
+
   const fx: TrackInsertFx = {
-    saturation: bp.fx?.saturation ?? 0.12,
-    chorus: bp.fx?.chorus ?? 0.08,
+    saturation: hasChainSat ? Math.min(0.08, (bp.fx?.saturation ?? 0.1) * 0.3) : Math.min(0.45, bp.fx?.saturation ?? 0.1),
+    chorus: hasChainChorus ? Math.min(0.08, (bp.fx?.chorus ?? 0.08) * 0.35) : Math.min(0.42, bp.fx?.chorus ?? 0.06),
     lofiTone: bp.fx?.lofiTone ?? 0,
   };
+
+  const reverbSend = hasChainReverb
+    ? Math.min(0.14, (bp.reverbSend ?? 0.18) * 0.32)
+    : Math.min(0.38, bp.reverbSend ?? 0.18);
+  const delaySend = hasChainDelay
+    ? Math.min(0.12, (bp.delaySend ?? 0.12) * 0.35)
+    : Math.min(0.32, bp.delaySend ?? 0.12);
+
   const vocal: VocalChainSettings | undefined =
     bp.category === 'vocals' || bp.autoPitchId
       ? {
@@ -318,11 +399,11 @@ function buildPreset(bp: PresetBlueprint, index: number): EnhancedFxPreset {
           drive: bp.vocalDrive ?? fx.saturation,
           pitchCorrectEnabled: Boolean(bp.autoPitchId),
           retuneSpeed: bp.autoPitchId ? createDefaultAutoPitchSettings(bp.autoPitchId).retuneSpeed : 0.35,
-          humanize: 0.25,
+          humanize: 0.24,
           pitchMix: bp.autoPitchId ? createDefaultAutoPitchSettings(bp.autoPitchId).wetDry : 0.85,
-          doubler: bp.doubler ?? fx.chorus,
+          doubler: hasChainChorus ? 0 : (bp.doubler ?? fx.chorus),
           deEssFreq: 6800,
-          deEssGain: bp.deEssGain ?? -3,
+          deEssGain: bp.deEssGain ?? -2.8,
           autoPitch: bp.autoPitchId ? createDefaultAutoPitchSettings(bp.autoPitchId) : undefined,
         }
       : undefined;
@@ -337,8 +418,8 @@ function buildPreset(bp: PresetBlueprint, index: number): EnhancedFxPreset {
     eq,
     comp,
     fx,
-    reverbSend: bp.reverbSend ?? 0.18,
-    delaySend: bp.delaySend ?? 0.12,
+    reverbSend,
+    delaySend,
     fxMix: bp.fxMix ?? 1,
     fxChain: bp.chain,
     vocal,
@@ -378,10 +459,10 @@ const BLUEPRINTS: PresetBlueprint[] = [
     delaySend: 0.14,
     autoPitchId: 'classic',
     chain: [
-      createFxSlot('visual_eq', { hpf: 120, lowGain: -1.5, lowMidGain: -2.0, highMidFreq: 3400, highMidGain: 2.2, highGain: 4.2 }),
-      createFxSlot('digi_comp', { threshold: -22, ratio: 4.8, attack: 4, release: 95, gain: 3.5 }),
-      createFxSlot('exciter', { frequency: 4200, drive: 0.55, mix: 0.42 }),
-      createFxSlot('deesser', { frequency: 7200, reduction: -5.5 }),
+      createFxSlot('visual_eq', { hpf: 110, lowGain: -0.6, lowMidGain: -1.8, highMidFreq: 3200, highMidGain: 1.5, highGain: 2.8 }),
+      createFxSlot('digi_comp', { threshold: -21, ratio: 4.2, attack: 5, release: 105, gain: 3.2 }),
+      createFxSlot('exciter', { frequency: 4200, drive: 0.34, mix: 0.28 }),
+      createFxSlot('deesser', { frequency: 6900, reduction: -4.2 }),
       createFxSlot('vocal_verb', { decay: 1.9, preDelay: 28, mix: 0.2 }),
     ],
   },
@@ -390,37 +471,37 @@ const BLUEPRINTS: PresetBlueprint[] = [
     category: 'vocals',
     genre: 'R&B',
     description: 'Velvet R&B vocal pocket with smooth tube leveling, chorus width, and silky hall.',
-    eq: { highPassFreq: 90, lowGain: 1.2, midFreq: 520, midGain: -1.2, highGain: 3.4 },
-    comp: { threshold: -21, ratio: 3.6, attack: 0.014, release: 0.2 },
-    fx: { saturation: 0.18, chorus: 0.26 },
-    reverbSend: 0.36,
-    delaySend: 0.2,
+    eq: { highPassFreq: 90, lowGain: 1.2, midFreq: 420, midGain: -1.4, highGain: 2.8 },
+    comp: { threshold: -20, ratio: 3.4, attack: 0.015, release: 0.2 },
+    fx: { saturation: 0.14, chorus: 0.22 },
+    reverbSend: 0.3,
+    delaySend: 0.18,
     autoPitchId: 'yummy',
     chain: [
-      createFxSlot('eq3_m', { lowGain: 1.0, midFreq: 520, midGain: -1.2, highGain: 3.2 }),
-      createFxSlot('teclab_ba2a', { peakReduction: 0.52, gain: 3.5, saturation: 0.24 }),
-      createFxSlot('dimension_b', { depth: 0.45, rate: 0.4, mix: 0.26 }),
-      createFxSlot('vocal_verb', { decay: 2.6, preDelay: 36, mix: 0.32 }),
-      createFxSlot('d_delay', { timeMs: 280, timeRMs: 420, feedback: 0.32, mix: 0.18 }),
+      createFxSlot('eq3_m', { lowGain: 0.8, midFreq: 420, midGain: -1.4, highGain: 2.6 }),
+      createFxSlot('teclab_ba2a', { peakReduction: 0.5, gain: 3.2, saturation: 0.18 }),
+      createFxSlot('dimension_b', { depth: 0.42, rate: 0.38, mix: 0.24 }),
+      createFxSlot('vocal_verb', { decay: 2.5, preDelay: 34, mix: 0.28 }),
+      createFxSlot('d_delay', { timeMs: 280, timeRMs: 420, feedback: 0.3, mix: 0.16 }),
     ],
   },
   {
     name: 'Full Drip',
     category: 'vocals',
     genre: 'Trap',
-    description: 'Wet melodic trap vocal drenched in stereo shimmer, ping-pong echo, and tight tune.',
-    eq: { highPassFreq: 120, lowGain: -1.2, midFreq: 2600, midGain: 2.0, highGain: 4.0 },
-    comp: { threshold: -24, ratio: 5.2, attack: 0.005, release: 0.1 },
-    fx: { saturation: 0.22, chorus: 0.3 },
-    reverbSend: 0.42,
-    delaySend: 0.34,
+    description: 'Wet melodic trap vocal bathed in stereo shimmer, ping-pong echo, and tight tune.',
+    eq: { highPassFreq: 115, lowGain: -0.8, midFreq: 420, midGain: -1.6, highGain: 2.8 },
+    comp: { threshold: -22, ratio: 4.5, attack: 0.006, release: 0.11 },
+    fx: { saturation: 0.16, chorus: 0.22 },
+    reverbSend: 0.32,
+    delaySend: 0.24,
     autoPitchId: 'modern_rap',
     chain: [
-      createFxSlot('visual_eq', { hpf: 125, lowMidGain: -2.4, highMidFreq: 2800, highMidGain: 2.4, highGain: 3.8 }),
-      createFxSlot('digi_comp', { threshold: -24, ratio: 5.5, attack: 4, release: 80, gain: 4 }),
-      createFxSlot('st_chorus', { rate: 0.7, depth: 0.45, mix: 0.28 }),
-      createFxSlot('d_delay_pro', { timeMs: 240, timeRMs: 360, feedback: 0.44, damping: 4200, mix: 0.3 }),
-      createFxSlot('shimmer', { decay: 3.8, shimmer: 0.55, mix: 0.34 }),
+      createFxSlot('visual_eq', { hpf: 115, lowMidGain: -2.0, highMidFreq: 2800, highMidGain: 1.6, highGain: 2.8 }),
+      createFxSlot('digi_comp', { threshold: -22, ratio: 4.6, attack: 5, release: 95, gain: 3.4 }),
+      createFxSlot('st_chorus', { rate: 0.65, depth: 0.38, mix: 0.22 }),
+      createFxSlot('d_delay_pro', { timeMs: 240, timeRMs: 360, feedback: 0.38, damping: 4200, mix: 0.24 }),
+      createFxSlot('shimmer', { decay: 3.2, shimmer: 0.48, mix: 0.26 }),
     ],
   },
   {
@@ -728,10 +809,10 @@ const BLUEPRINTS: PresetBlueprint[] = [
     delaySend: 0.18,
     autoPitchId: 'yummy',
     chain: [
-      createFxSlot('visual_eq', { hpf: 95, lowGain: 0.8, lowMidGain: -1.2, highGain: 3.6 }),
-      createFxSlot('teclab_ba2a', { peakReduction: 0.5, gain: 3.2, saturation: 0.2 }),
-      createFxSlot('deesser', { frequency: 6700, reduction: -4.5 }),
-      createFxSlot('vocal_verb', { decay: 2.7, preDelay: 35, mix: 0.3 }),
+      createFxSlot('visual_eq', { hpf: 95, lowGain: 0.6, lowMidGain: -1.4, highGain: 2.6 }),
+      createFxSlot('teclab_ba2a', { peakReduction: 0.48, gain: 3.0, saturation: 0.16 }),
+      createFxSlot('deesser', { frequency: 6700, reduction: -3.8 }),
+      createFxSlot('vocal_verb', { decay: 2.5, preDelay: 35, mix: 0.26 }),
     ],
   },
   {
@@ -739,16 +820,16 @@ const BLUEPRINTS: PresetBlueprint[] = [
     category: 'vocals',
     genre: 'Cloud Rap',
     description: 'Airy floral cloud vocal drifting through shimmer reverb and soft tape flutter.',
-    eq: { highPassFreq: 120, lowGain: -1.0, midFreq: 2500, midGain: 1.5, highGain: 4.0 },
-    comp: { threshold: -21, ratio: 3.8 },
-    fx: { chorus: 0.36 },
-    reverbSend: 0.48,
-    delaySend: 0.26,
+    eq: { highPassFreq: 115, lowGain: -0.6, midFreq: 420, midGain: -1.2, highGain: 2.6 },
+    comp: { threshold: -20, ratio: 3.6 },
+    fx: { chorus: 0.28 },
+    reverbSend: 0.34,
+    delaySend: 0.2,
     autoPitchId: 'halo',
     chain: [
-      createFxSlot('tape_simulator', { saturation: 0.28, flutter: 0.3, tone: 10500, mix: 0.72 }),
-      createFxSlot('vibetoo', { rate: 3.2, depth: 0.32, mix: 0.32 }),
-      createFxSlot('shimmer', { decay: 4.5, shimmer: 0.65, mix: 0.44 }),
+      createFxSlot('tape_simulator', { saturation: 0.22, flutter: 0.24, tone: 10500, mix: 0.68 }),
+      createFxSlot('vibetoo', { rate: 3.0, depth: 0.26, mix: 0.26 }),
+      createFxSlot('shimmer', { decay: 3.6, shimmer: 0.52, mix: 0.32 }),
     ],
   },
   {
@@ -756,18 +837,18 @@ const BLUEPRINTS: PresetBlueprint[] = [
     category: 'vocals',
     genre: 'Rage / Melodic',
     description: 'High-energy glossy rage lead with razor presence, tight compression, and wide echo.',
-    eq: { highPassFreq: 125, lowGain: -1.4, midFreq: 3100, midGain: 2.8, highGain: 4.4 },
-    comp: { threshold: -25, ratio: 5.5, attack: 0.004, release: 0.09 },
-    fx: { saturation: 0.28, chorus: 0.26 },
-    reverbSend: 0.32,
-    delaySend: 0.28,
+    eq: { highPassFreq: 120, lowGain: -1.0, midFreq: 3100, midGain: 2.0, highGain: 3.0 },
+    comp: { threshold: -23, ratio: 4.8, attack: 0.005, release: 0.1 },
+    fx: { saturation: 0.22, chorus: 0.2 },
+    reverbSend: 0.26,
+    delaySend: 0.22,
     autoPitchId: 'hyper',
     chain: [
-      createFxSlot('visual_eq', { hpf: 125, lowMidGain: -2.2, highMidFreq: 3200, highMidGain: 2.8, highGain: 4.5 }),
-      createFxSlot('digi_comp', { threshold: -24, ratio: 5.8, attack: 3, release: 80, gain: 4.2 }),
-      createFxSlot('bl_driver', { drive: 0.28, tone: 7500, mix: 0.32 }),
-      createFxSlot('d_delay_pro', { timeMs: 220, timeRMs: 330, feedback: 0.42, mix: 0.28 }),
-      createFxSlot('vocal_verb', { decay: 2.5, mix: 0.28 }),
+      createFxSlot('visual_eq', { hpf: 120, lowMidGain: -2.0, highMidFreq: 3100, highMidGain: 1.8, highGain: 3.0 }),
+      createFxSlot('digi_comp', { threshold: -22, ratio: 4.8, attack: 4, release: 90, gain: 3.4 }),
+      createFxSlot('bl_driver', { drive: 0.22, tone: 7500, mix: 0.24 }),
+      createFxSlot('d_delay_pro', { timeMs: 220, timeRMs: 330, feedback: 0.36, mix: 0.22 }),
+      createFxSlot('vocal_verb', { decay: 2.3, mix: 0.22 }),
     ],
   },
   {
@@ -1032,11 +1113,11 @@ const BLUEPRINTS: PresetBlueprint[] = [
     delaySend: 0.2,
     autoPitchId: 'classic',
     chain: [
-      createFxSlot('visual_eq', { hpf: 110, lowMidGain: -1.8, highMidFreq: 3000, highMidGain: 2.4, highGain: 4.0 }),
-      createFxSlot('compressor', { threshold: -22, ratio: 4.6, attack: 6, release: 110, gain: 3.5 }),
-      createFxSlot('exciter', { frequency: 4000, drive: 0.4, mix: 0.35 }),
-      createFxSlot('vocal_verb', { decay: 2.2, preDelay: 28, mix: 0.25 }),
-      createFxSlot('d_delay', { timeMs: 250, timeRMs: 375, feedback: 0.32, mix: 0.18 }),
+      createFxSlot('visual_eq', { hpf: 110, lowMidGain: -1.6, highMidFreq: 2900, highMidGain: 1.6, highGain: 2.8 }),
+      createFxSlot('compressor', { threshold: -21, ratio: 4.2, attack: 7, release: 115, gain: 3.0 }),
+      createFxSlot('exciter', { frequency: 4100, drive: 0.32, mix: 0.26 }),
+      createFxSlot('vocal_verb', { decay: 2.1, preDelay: 28, mix: 0.22 }),
+      createFxSlot('d_delay', { timeMs: 250, timeRMs: 375, feedback: 0.3, mix: 0.16 }),
     ],
   },
   {
@@ -1044,17 +1125,17 @@ const BLUEPRINTS: PresetBlueprint[] = [
     category: 'vocals',
     genre: 'Modern',
     description: 'Crisp everyday main vocal chain tuned for clean clarity over hard 808 beats.',
-    eq: { highPassFreq: 115, lowGain: -1.0, midFreq: 2600, midGain: 2.0, highGain: 3.8 },
-    comp: { threshold: -22, ratio: 4.4, attack: 0.007, release: 0.12 },
-    reverbSend: 0.22,
-    delaySend: 0.16,
+    eq: { highPassFreq: 110, lowGain: -0.6, midFreq: 400, midGain: -1.4, highGain: 2.6 },
+    comp: { threshold: -21, ratio: 4.0, attack: 0.008, release: 0.12 },
+    reverbSend: 0.2,
+    delaySend: 0.14,
     autoPitchId: 'classic',
     chain: [
       createFxSlot('noise_gate', { threshold: -44, release: 125 }),
-      createFxSlot('eq3_m', { lowGain: -1.0, midFreq: 2600, midGain: 2.0, highGain: 3.8 }),
-      createFxSlot('digi_comp', { threshold: -22, ratio: 4.4, attack: 5, release: 105, gain: 3.2 }),
-      createFxSlot('deesser', { frequency: 7000, reduction: -4.2 }),
-      createFxSlot('vocal_verb', { decay: 1.9, mix: 0.2 }),
+      createFxSlot('eq3_m', { lowGain: -0.6, midFreq: 2600, midGain: 1.4, highGain: 2.6 }),
+      createFxSlot('digi_comp', { threshold: -21, ratio: 4.2, attack: 6, release: 105, gain: 3.0 }),
+      createFxSlot('deesser', { frequency: 7000, reduction: -4.0 }),
+      createFxSlot('vocal_verb', { decay: 1.9, mix: 0.19 }),
     ],
   },
   {
@@ -1062,35 +1143,35 @@ const BLUEPRINTS: PresetBlueprint[] = [
     category: 'vocals',
     genre: 'Cloud / Trap',
     description: 'Rich purple-haze vocal gloss with smooth chorus, warm tape drive, and wide plate.',
-    eq: { highPassFreq: 100, lowGain: 0.6, midFreq: 2200, midGain: 1.2, highGain: 3.6 },
-    comp: { threshold: -22, ratio: 4.2 },
-    fx: { saturation: 0.24, chorus: 0.32 },
-    reverbSend: 0.38,
-    delaySend: 0.24,
+    eq: { highPassFreq: 100, lowGain: 0.6, midFreq: 420, midGain: -1.2, highGain: 2.6 },
+    comp: { threshold: -21, ratio: 3.8 },
+    fx: { saturation: 0.18, chorus: 0.26 },
+    reverbSend: 0.32,
+    delaySend: 0.2,
     autoPitchId: 'ocean',
     chain: [
-      createFxSlot('tape_simulator', { saturation: 0.32, flutter: 0.2, tone: 10800, mix: 0.72 }),
-      createFxSlot('teclab_ba2a', { peakReduction: 0.5, gain: 3.0 }),
-      createFxSlot('dimension_b', { depth: 0.52, rate: 0.42, mix: 0.34 }),
-      createFxSlot('vocal_verb', { decay: 3.0, preDelay: 38, mix: 0.34 }),
+      createFxSlot('tape_simulator', { saturation: 0.24, flutter: 0.18, tone: 10800, mix: 0.66 }),
+      createFxSlot('teclab_ba2a', { peakReduction: 0.48, gain: 2.8 }),
+      createFxSlot('dimension_b', { depth: 0.46, rate: 0.4, mix: 0.28 }),
+      createFxSlot('vocal_verb', { decay: 2.8, preDelay: 38, mix: 0.28 }),
     ],
   },
   {
     name: 'ÆTHERS Main VØXXX V2',
     category: 'vocals',
     genre: 'Hyperpop',
-    description: 'Crystalline ethereal lead vocal with razor presence, wide spread, and shimmer tail.',
-    eq: { highPassFreq: 130, lowGain: -1.8, midFreq: 3300, midGain: 2.6, highGain: 4.8 },
-    comp: { threshold: -24, ratio: 5.4, attack: 0.004, release: 0.09 },
-    fx: { chorus: 0.35, saturation: 0.2 },
-    reverbSend: 0.4,
-    delaySend: 0.26,
+    description: 'Crystalline ethereal lead vocal with silky presence, wide spread, and shimmer tail.',
+    eq: { highPassFreq: 125, lowGain: -1.2, midFreq: 3100, midGain: 1.8, highGain: 3.0 },
+    comp: { threshold: -22, ratio: 4.8, attack: 0.005, release: 0.1 },
+    fx: { chorus: 0.28, saturation: 0.16 },
+    reverbSend: 0.3,
+    delaySend: 0.2,
     autoPitchId: 'simulacrum',
     chain: [
-      createFxSlot('visual_eq', { hpf: 130, lowMidGain: -2.2, highMidFreq: 3300, highMidGain: 2.8, highGain: 4.6 }),
-      createFxSlot('digi_comp', { threshold: -24, ratio: 5.4, attack: 3, release: 80, gain: 4.0 }),
-      createFxSlot('exciter', { frequency: 4400, drive: 0.58, mix: 0.44 }),
-      createFxSlot('shimmer', { decay: 3.6, shimmer: 0.68, mix: 0.34 }),
+      createFxSlot('visual_eq', { hpf: 125, lowMidGain: -2.0, highMidFreq: 3200, highMidGain: 2.0, highGain: 3.0 }),
+      createFxSlot('digi_comp', { threshold: -22, ratio: 4.8, attack: 4, release: 90, gain: 3.4 }),
+      createFxSlot('exciter', { frequency: 4400, drive: 0.36, mix: 0.3 }),
+      createFxSlot('shimmer', { decay: 3.2, shimmer: 0.52, mix: 0.28 }),
     ],
   },
   {
@@ -1213,11 +1294,11 @@ const BLUEPRINTS: PresetBlueprint[] = [
     delaySend: 0.24,
     autoPitchId: 'play_card',
     chain: [
-      createFxSlot('visual_eq', { hpf: 120, lowMidGain: -2.0, highMidFreq: 2900, highMidGain: 2.4, highGain: 4.4 }),
-      createFxSlot('digi_comp', { threshold: -24, ratio: 5.2, attack: 4, release: 85, gain: 3.8 }),
-      createFxSlot('deesser', { frequency: 7100, reduction: -4.8 }),
-      createFxSlot('vocal_verb', { decay: 2.6, preDelay: 30, mix: 0.3 }),
-      createFxSlot('d_delay', { timeMs: 250, timeRMs: 375, feedback: 0.34, mix: 0.22 }),
+      createFxSlot('visual_eq', { hpf: 115, lowMidGain: -1.8, highMidFreq: 2800, highMidGain: 1.8, highGain: 3.0 }),
+      createFxSlot('digi_comp', { threshold: -22, ratio: 4.6, attack: 5, release: 95, gain: 3.2 }),
+      createFxSlot('deesser', { frequency: 7000, reduction: -4.2 }),
+      createFxSlot('vocal_verb', { decay: 2.4, preDelay: 30, mix: 0.24 }),
+      createFxSlot('d_delay', { timeMs: 250, timeRMs: 375, feedback: 0.32, mix: 0.18 }),
     ],
   },
   {

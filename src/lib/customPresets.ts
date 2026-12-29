@@ -10,6 +10,7 @@ export interface CustomTrackFxPreset extends TrackFxPreset {
   createdAt: number;
   updatedAt: number;
   fxBypass?: {
+    denoise?: boolean;
     gate?: boolean;
     eq?: boolean;
     comp?: boolean;
@@ -17,6 +18,7 @@ export interface CustomTrackFxPreset extends TrackFxPreset {
     space?: boolean;
   };
   gate?: Track['gate'];
+  denoiser?: Track['denoiser'];
   sidechain?: Track['sidechain'];
   fxChain?: FxSlot[];
   fxMix?: number;
@@ -83,6 +85,7 @@ export function createCustomPresetFromTrack(
     },
     fxBypass: track.fxBypass ? { ...track.fxBypass } : undefined,
     gate: track.gate ? { ...track.gate } : undefined,
+    denoiser: track.denoiser ? { ...track.denoiser } : undefined,
     sidechain: track.sidechain ? { ...track.sidechain } : undefined,
     reverbSend: track.reverbSend,
     delaySend: track.delaySend,
@@ -131,6 +134,7 @@ export function duplicateCustomPreset(
     fx: { ...target.fx },
     fxBypass: target.fxBypass ? { ...target.fxBypass } : undefined,
     gate: target.gate ? { ...target.gate } : undefined,
+    denoiser: target.denoiser ? { ...target.denoiser } : undefined,
     sidechain: target.sidechain ? { ...target.sidechain } : undefined,
     vocal: target.vocal ? { ...target.vocal } : undefined,
     fxChain: target.fxChain ? target.fxChain.map((s) => ({ ...s, params: { ...s.params } })) : undefined,
@@ -210,6 +214,7 @@ export async function importCustomPresetsFile(
       },
       fxBypass: rec.fxBypass ? { ...rec.fxBypass } : undefined,
       gate: rec.gate ? { ...rec.gate } : undefined,
+      denoiser: rec.denoiser ? { ...rec.denoiser } : undefined,
       sidechain: rec.sidechain ? { ...rec.sidechain } : undefined,
       reverbSend: Number(rec.reverbSend) || 0,
       delaySend: Number(rec.delaySend) || 0,
@@ -230,7 +235,7 @@ export async function importCustomPresetsFile(
   }
 
   if (imported.length === 0) {
-    throw new Error('This file does not contain valid Stemline FX presets.');
+    throw new Error('This file does not contain valid DOVEXIO FX presets.');
   }
 
   const next = persist([...imported, ...current]);

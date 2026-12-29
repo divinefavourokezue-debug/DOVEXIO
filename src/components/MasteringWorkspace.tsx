@@ -116,25 +116,48 @@ export const MasteringWorkspace: React.FC<MasteringWorkspaceProps> = ({
 
   useEffect(() => {
     let raf = 0;
-    const tick = () => {
+    let prevTs = 0;
+    let smoothCorr = 1;
+    const smoothBins = new Float32Array(64);
+    let lastLufs = '';
+    let lastPeak = '';
+    let lastGr = '';
+
+    // Unthrottled native refresh rate (60Hz / 90Hz / 120Hz / 144Hz) with dt-independent smoothing
+    const tick = (ts: number) => {
+      const dt = prevTs === 0 ? 1 / 60 : Math.min(0.05, Math.max(0.001, (ts - prevTs) / 1000));
+      prevTs = ts;
       const meters = metersRef.current;
 
+      const atkAlpha = 1 - Math.exp(-dt / 0.012);
+      const relAlpha = 1 - Math.exp(-dt / 0.088);
+
       if (lufsTextRef.current) {
-        lufsTextRef.current.textContent =
-          meters.estimatedLufs > -58 ? `${meters.estimatedLufs.toFixed(1)}` : '-inf';
+        const text = meters.estimatedLufs > -58 ? `${meters.estimatedLufs.toFixed(1)}` : '-inf';
+        if (text !== lastLufs) {
+          lastLufs = text;
+          lufsTextRef.current.textContent = text;
+        }
       }
       if (peakTextRef.current) {
-        peakTextRef.current.textContent =
-          meters.masterPeakDb > -58 ? `${meters.masterPeakDb.toFixed(1)}` : '-inf';
+        const text = meters.masterPeakDb > -58 ? `${meters.masterPeakDb.toFixed(1)}` : '-inf';
+        if (text !== lastPeak) {
+          lastPeak = text;
+          peakTextRef.current.textContent = text;
+        }
       }
       if (grTextRef.current) {
         const gr = meters.limiterGrDb ?? 0;
-        grTextRef.current.textContent = `${gr < -0.05 ? gr.toFixed(1) : '0.0'} dB`;
+        const text = `${gr < -0.05 ? gr.toFixed(1) : '0.0'} dB`;
+        if (text !== lastGr) {
+          lastGr = text;
+          grTextRef.current.textContent = text;
+        }
       }
       if (corrBarRef.current) {
-        const corr = meters.phaseCorrelation ?? 1;
-        const pct = Math.max(0, Math.min(100, ((corr + 1) / 2) * 100));
-        corrBarRef.current.style.left = `${pct}%`;
+        const corr = Math.max(-1, Math.min(1, meters.phaseCorrelation ?? 1));
+        smoothCorr += (corr - smoothCorr) * (1 - Math.exp(-dt / 0.032));
+        corrBarRef.current.style.transform = `translate3d(${(smoothCorr * 48).toFixed(2)}%, 0, 0)`;
       }
 
       const canvas = spectrumCanvasRef.current;
@@ -168,7 +191,10 @@ export const MasteringWorkspace: React.FC<MasteringWorkspaceProps> = ({
                     Math.floor(Math.pow(i / barCount, 1.35) * bins.length * 0.85)
                   )
                 ];
-              const norm = Math.max(0, Math.min(1, (db + 90) / 80));
+              const tgt = Math.max(0, Math.min(1, (db + 90) / 80));
+              const cur = smoothBins[i];
+              const norm = cur + (tgt - cur) * (tgt > cur ? atkAlpha : relAlpha);
+              smoothBins[i] = norm;
               const bh = Math.max(2, norm * (h - 8));
               const x = i * barW + 1;
               const bw = Math.max(2, barW - 2);
@@ -432,31 +458,31 @@ export const MasteringWorkspace: React.FC<MasteringWorkspaceProps> = ({
       />
 
       {/* Top Mastering Console Header */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[#303542] bg-[#151821] px-3 py-3 sm:px-5 sm:py-3.5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[#303542]/90 bg-[#151821]/92 backdrop-blur-md px-3 py-3 sm:px-5 sm:py-3.5 shadow-[0_6px_18px_-10px_rgba(0,0,0,0.5)]">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#EF4444]/15 text-[#EF4444]">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#EF4444]/35 bg-gradient-to-br from-[#EF4444]/22 to-[#3B82F6]/15 text-[#F87171] shadow-[0_4px_14px_-4px_rgba(239,68,68,0.4)]">
             <Sparkles className="h-4.5 w-4.5" />
           </div>
           <div className="min-w-0">
-            <h1 className="font-display text-sm sm:text-base font-bold text-[#F1F3F9] truncate">
+            <h1 className="font-display text-sm sm:text-base font-bold tracking-tight text-[#F1F3F9] truncate">
               Mastering · {project.name}
             </h1>
             <p className="text-[11px] sm:text-xs text-[#9299AB] truncate">
-              <span className="text-[#F1F3F9] font-medium">{activeProfile.name}</span> · Target{' '}
-              <span className="font-mono text-[#60A5FA]">{targetLufs} LUFS</span> · 100% Offline DSP
+              <span className="text-[#F1F3F9] font-semibold">{activeProfile.name}</span> · Target{' '}
+              <span className="font-mono text-[#60A5FA] tabular-nums">{targetLufs} LUFS</span> · 100% Offline DSP
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap w-full sm:w-auto items-center gap-1.5 sm:gap-2">
           {/* Simple / Pro Toggle */}
-          <div className="inline-flex h-9 items-center rounded-lg border border-[#303542] bg-[#0B0D12] p-0.5">
+          <div className="inline-flex h-9 items-center rounded-xl border border-[#303542] bg-[#0B0D12] p-0.5">
             <button
               type="button"
               onClick={() => setMasterView('simple')}
-              className={`h-full rounded-md px-2.5 text-[11px] font-semibold transition-colors ${
+              className={`h-full rounded-lg px-2.5 text-[11px] font-semibold transition-all ${
                 masterView === 'simple'
-                  ? 'bg-[#3B82F6] text-white'
+                  ? 'bg-[#3B82F6] text-white studio-glow-blue'
                   : 'text-[#9299AB] hover:text-[#F1F3F9]'
               }`}
             >
@@ -465,9 +491,9 @@ export const MasteringWorkspace: React.FC<MasteringWorkspaceProps> = ({
             <button
               type="button"
               onClick={() => setMasterView('pro')}
-              className={`h-full rounded-md px-2.5 text-[11px] font-semibold transition-colors ${
+              className={`h-full rounded-lg px-2.5 text-[11px] font-semibold transition-all ${
                 masterView === 'pro'
-                  ? 'bg-[#3B82F6] text-white'
+                  ? 'bg-[#3B82F6] text-white studio-glow-blue'
                   : 'text-[#9299AB] hover:text-[#F1F3F9]'
               }`}
             >
@@ -479,9 +505,9 @@ export const MasteringWorkspace: React.FC<MasteringWorkspaceProps> = ({
           <button
             type="button"
             onClick={() => onUpdateMaster({ bypassMasterFx: !m.bypassMasterFx })}
-            className={`flex h-9 items-center justify-center gap-1.5 rounded-lg border px-2.5 sm:px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+            className={`flex h-9 items-center justify-center gap-1.5 rounded-xl border px-2.5 sm:px-3 text-xs font-semibold transition-all whitespace-nowrap ${
               !m.bypassMasterFx
-                ? 'border-[#22C55E]/60 bg-[#22C55E]/15 text-[#22C55E]'
+                ? 'border-[#22C55E]/60 bg-[#22C55E]/15 text-[#4ADE80] shadow-[0_0_14px_-4px_rgba(34,197,94,0.4)]'
                 : 'border-[#303542] bg-[#20242F] text-[#9299AB]'
             }`}
             title="Compare Processed Master vs Dry Mix (Before/After)"
@@ -722,13 +748,15 @@ export const MasteringWorkspace: React.FC<MasteringWorkspaceProps> = ({
               </div>
               <div className="rounded-xl border border-[#303542] studio-lcd p-2.5 sm:p-3">
                 <div className="font-sans text-[10px] text-[#9299AB]">Stereo Phase</div>
-                <div className="mt-2.5 relative h-2 rounded-full bg-[#1E293B]">
+                <div className="mt-2.5 relative h-2 overflow-hidden rounded-full bg-[#1E293B]">
                   <div className="absolute left-1/2 top-0 bottom-0 w-px bg-[#64748B]" />
                   <div
                     ref={corrBarRef}
-                    className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 h-3 w-1.5 rounded-full bg-[#22C55E]"
-                    style={{ left: '100%' }}
-                  />
+                    className="pointer-events-none absolute inset-0 flex items-center justify-center will-change-transform"
+                    style={{ transform: 'translate3d(48%, 0, 0)' }}
+                  >
+                    <div className="h-3 w-1.5 rounded-full bg-[#22C55E]" />
+                  </div>
                 </div>
               </div>
             </div>

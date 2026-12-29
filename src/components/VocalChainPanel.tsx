@@ -143,31 +143,69 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
 
   useEffect(() => {
     let raf = 0;
-    const tick = () => {
+    let prevTs = 0;
+    let smoothMic = 0;
+    let smoothCents = 0;
+    let lastBg = '';
+    let lastGate = '';
+    let lastDet = '';
+    let lastTgt = '';
+    let lastCentsText = '';
+    // Unthrottled native refresh rate (60Hz / 90Hz / 120Hz / 144Hz) with GPU-only transforms
+    const tick = (ts: number) => {
+      const dt = prevTs === 0 ? 1 / 60 : Math.min(0.05, Math.max(0.001, (ts - prevTs) / 1000));
+      prevTs = ts;
       const m = metersRef.current;
+
+      const targetMic = Math.max(0, Math.min(1, m.micLevel));
+      const micTau = targetMic > smoothMic ? 0.011 : 0.062;
+      smoothMic += (targetMic - smoothMic) * (1 - Math.exp(-dt / micTau));
+      if (smoothMic < 0.0008) smoothMic = 0;
+
       if (micBarRef.current) {
-        micBarRef.current.style.width = `${Math.min(100, m.micLevel * 100)}%`;
-        micBarRef.current.style.backgroundColor = m.micLevel > 0.9 ? '#FF4057' : '#22C55E';
+        micBarRef.current.style.transform = `scaleX(${smoothMic.toFixed(4)})`;
+        const bg = targetMic > 0.9 ? '#FF4057' : '#22C55E';
+        if (bg !== lastBg) {
+          lastBg = bg;
+          micBarRef.current.style.backgroundColor = bg;
+        }
       }
+
+      const targetCents = m.detectedNote ? Math.max(-50, Math.min(50, m.centsOff)) : 0;
+      smoothCents += (targetCents - smoothCents) * (1 - Math.exp(-dt / 0.028));
+      if (centsNeedleRef.current) {
+        const shiftPct = smoothCents * 0.9;
+        centsNeedleRef.current.style.transform = `translate3d(${shiftPct.toFixed(2)}%, 0, 0)`;
+      }
+
       if (gateLedRef.current) {
-        const open = audioEngine.isLiveGateOpen();
-        gateLedRef.current.textContent = open ? 'OPEN' : 'SHUT';
-        gateLedRef.current.style.color = open ? '#22C55E' : '#646D82';
+        const open = audioEngine.isLiveGateOpen() ? 'OPEN' : 'SHUT';
+        if (open !== lastGate) {
+          lastGate = open;
+          gateLedRef.current.textContent = open;
+          gateLedRef.current.style.color = open === 'OPEN' ? '#22C55E' : '#646D82';
+        }
       }
       if (detectedNoteRef.current) {
-        detectedNoteRef.current.textContent = m.detectedNote ?? '--';
+        const det = m.detectedNote ?? '--';
+        if (det !== lastDet) {
+          lastDet = det;
+          detectedNoteRef.current.textContent = det;
+        }
       }
       if (targetNoteRef.current) {
-        targetNoteRef.current.textContent = m.targetNote ?? '--';
-      }
-      if (centsNeedleRef.current) {
-        const clamped = Math.max(-50, Math.min(50, m.centsOff));
-        centsNeedleRef.current.style.left = `${50 + clamped * 0.9}%`;
+        const tgt = m.targetNote ?? '--';
+        if (tgt !== lastTgt) {
+          lastTgt = tgt;
+          targetNoteRef.current.textContent = tgt;
+        }
       }
       if (centsLabelRef.current) {
-        centsLabelRef.current.textContent = m.detectedNote
-          ? `${m.centsOff > 0 ? '+' : ''}${m.centsOff} ct`
-          : '0 ct';
+        const cents = m.detectedNote ? `${m.centsOff > 0 ? '+' : ''}${m.centsOff} ct` : '0 ct';
+        if (cents !== lastCentsText) {
+          lastCentsText = cents;
+          centsLabelRef.current.textContent = cents;
+        }
       }
       raf = requestAnimationFrame(tick);
     };
@@ -428,9 +466,9 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
     .filter((p): p is TrackFxPreset => Boolean(p));
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[#0B0D12]">
+    <div className="flex h-full min-h-0 flex-col studio-blue-stage">
       {/* Vocal Studio Top Control Strip */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#303542] bg-[#151821] px-3 py-2 overflow-x-auto studio-scroll">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#3B82F6]/30 bg-[#151821]/92 backdrop-blur-md px-3 py-2 overflow-x-auto studio-scroll shadow-[0_4px_16px_-8px_rgba(239,68,68,0.28)]">
         <div className="flex items-center gap-2 shrink-0">
           <div className="flex items-center gap-1.5 min-w-0">
             <span
@@ -628,7 +666,11 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
             <div className="hidden md:flex items-center gap-1.5 rounded-lg border border-[#303542] bg-[#0B0D12] px-2 py-1">
               <span className="text-[9px] font-mono text-[#646D82]">IN</span>
               <div className="h-1.5 w-16 overflow-hidden rounded-full bg-[#20242F]">
-                <div ref={micBarRef} className="h-full rounded-full transition-all duration-75" style={{ width: '0%' }} />
+                <div
+                  ref={micBarRef}
+                  className="h-full w-full origin-left rounded-full will-change-transform"
+                  style={{ transform: 'scaleX(0)' }}
+                />
               </div>
             </div>
             <button
@@ -1309,13 +1351,15 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
                   <span ref={centsLabelRef} className="text-[10px] text-[#9299AB]">0 ct</span>
                   <span ref={targetNoteRef} className="font-semibold text-[#60A5FA]">--</span>
                 </div>
-                <div className="relative h-1.5 rounded-full bg-[#20242F]">
+                <div className="relative h-1.5 overflow-hidden rounded-full bg-[#20242F]">
                   <div className="absolute left-1/2 top-0 bottom-0 w-px bg-[#22C55E]" />
                   <div
                     ref={centsNeedleRef}
-                    className="absolute top-0 bottom-0 w-1.5 -translate-x-1/2 rounded-full bg-[#EF4444] transition-all duration-75"
-                    style={{ left: '50%' }}
-                  />
+                    className="pointer-events-none absolute inset-0 flex items-center justify-center will-change-transform"
+                    style={{ transform: 'translate3d(0%, 0, 0)' }}
+                  >
+                    <div className="h-full w-1.5 rounded-full bg-[#EF4444]" />
+                  </div>
                 </div>
               </div>
 
@@ -1491,7 +1535,12 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
             <button
               type="button"
               onClick={() =>
-                patchCustom({ vocal: { ...vocal, pitchCorrectEnabled: !vocal.pitchCorrectEnabled } })
+                patchCustom({
+                  vocal: {
+                    ...vocal,
+                    pitchCorrectEnabled: !vocal.pitchCorrectEnabled,
+                  },
+                })
               }
               className={`rounded-md px-2 py-0.5 text-[10px] font-semibold ${
                 vocal.pitchCorrectEnabled
@@ -1509,13 +1558,15 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
               <span ref={centsLabelRef} className="text-[10px] text-[#9299AB]">0 ct</span>
               <span ref={targetNoteRef} className="font-semibold text-[#60A5FA]">--</span>
             </div>
-            <div className="relative h-1.5 rounded-full bg-[#20242F]">
+            <div className="relative h-1.5 overflow-hidden rounded-full bg-[#20242F]">
               <div className="absolute left-1/2 top-0 bottom-0 w-px bg-[#22C55E]" />
               <div
                 ref={centsNeedleRef}
-                className="absolute top-0 bottom-0 w-1.5 -translate-x-1/2 rounded-full bg-[#EF4444] transition-all duration-75"
-                style={{ left: '50%' }}
-              />
+                className="pointer-events-none absolute inset-0 flex items-center justify-center will-change-transform"
+                style={{ transform: 'translate3d(0%, 0, 0)' }}
+              >
+                <div className="h-full w-1.5 rounded-full bg-[#EF4444]" />
+              </div>
             </div>
           </div>
 
@@ -1530,7 +1581,15 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
               step={0.02}
               defaultValue={0.3}
               formatValue={(v) => (v < 0.2 ? 'Fast' : v < 0.55 ? 'Med' : 'Nat')}
-              onChange={(retuneSpeed) => patchCustom({ vocal: { ...vocal, retuneSpeed } })}
+              onChange={(retuneSpeed) =>
+                patchCustom({
+                  vocal: {
+                    ...vocal,
+                    retuneSpeed,
+                    autoPitch: vocal.autoPitch ? { ...vocal.autoPitch, retuneSpeed } : undefined,
+                  },
+                })
+              }
             />
             <RotaryKnob
               label="Strength"
@@ -1542,7 +1601,21 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
               step={0.02}
               defaultValue={0.85}
               formatValue={(v) => `${Math.round(v * 100)}%`}
-              onChange={(pitchMix) => patchCustom({ vocal: { ...vocal, pitchMix } })}
+              onChange={(pitchMix) =>
+                patchCustom({
+                  vocal: {
+                    ...vocal,
+                    pitchMix,
+                    autoPitch: vocal.autoPitch
+                      ? {
+                          ...vocal.autoPitch,
+                          wetDry: pitchMix,
+                          strength: Math.max(vocal.autoPitch.strength, pitchMix),
+                        }
+                      : undefined,
+                  },
+                })
+              }
             />
           </div>
 

@@ -30,12 +30,12 @@ export const FloatingTransport: React.FC<FloatingTransportProps> = ({
     <div
       role="region"
       aria-label="Floating transport controller"
-      className="fixed bottom-5 right-4 z-40 hidden md:flex items-center gap-1.5 rounded-xl border border-[#303542] bg-[#151821]/95 px-2.5 py-1.5 shadow-2xl backdrop-blur-md"
+      className="fixed bottom-5 right-4 z-40 hidden md:flex items-center gap-1.5 rounded-2xl border border-[#3E4556]/80 bg-[#151821]/92 px-2.5 py-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_18px_40px_-10px_rgba(0,0,0,0.75)] backdrop-blur-xl"
     >
       <button
         type="button"
         onClick={onStop}
-        className="flex h-8 w-8 items-center justify-center rounded-lg text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9] transition-colors"
+        className="flex h-8 w-8 items-center justify-center rounded-xl text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9] transition-colors"
         title="Stop"
         aria-label="Stop playback"
       >
@@ -45,9 +45,9 @@ export const FloatingTransport: React.FC<FloatingTransportProps> = ({
       <button
         type="button"
         onClick={onTogglePlay}
-        className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+        className={`flex h-8 w-8 items-center justify-center rounded-xl transition-all active:scale-95 ${
           isPlaying
-            ? 'bg-[#3B82F6] text-white'
+            ? 'bg-[#3B82F6] text-white studio-glow-blue'
             : 'bg-[#20242F] text-[#F1F3F9] hover:bg-[#3B82F6]'
         }`}
         title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
@@ -59,9 +59,9 @@ export const FloatingTransport: React.FC<FloatingTransportProps> = ({
       <button
         type="button"
         onClick={onToggleRecord}
-        className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+        className={`flex h-8 w-8 items-center justify-center rounded-xl transition-all active:scale-95 ${
           isRecording
-            ? 'bg-[#EF4444] text-white'
+            ? 'bg-[#EF4444] text-white studio-rec-pulse'
             : 'text-[#EF4444] hover:bg-[#EF4444]/15'
         }`}
         title={isRecording ? 'Stop Recording' : 'Record'}

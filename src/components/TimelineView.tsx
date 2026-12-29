@@ -73,6 +73,7 @@ interface TimelineViewProps {
   onAddTrack: (type: TrackType) => void;
   onDeleteTrack: (trackId: string) => void;
   onUpdateTrack: (trackId: string, patch: Partial<Track>) => void;
+  onUpdateClip: (trackId: string, clipId: string, patch: Partial<Clip>) => void;
   onUpdateAudioClip: (trackId: string, clipId: string, patch: Partial<AudioClipData>) => void;
   onUpdateTrackAutomation: (trackId: string, lane: 'volume' | 'pan', points: AutomationPoint[]) => void;
   onOpenTrackFx?: (track: Track) => void;
@@ -112,6 +113,17 @@ function areTracksCompatibleForClip(srcType: TrackType, destType: TrackType, cli
   return false;
 }
 
+function getClipHeaderTextColor(color: string): string {
+  const match = /^#([0-9a-f]{6})$/i.exec(color.trim());
+  if (!match) return '#F8FAFC';
+  const num = parseInt(match[1], 16);
+  const r = (num >> 16) & 255;
+  const g = (num >> 8) & 255;
+  const b = num & 255;
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance > 0.68 ? '#090B10' : '#F8FAFC';
+}
+
 export const TimelineView: React.FC<TimelineViewProps> = ({
   project,
   studioMode = 'simple',
@@ -134,6 +146,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
   onAddTrack,
   onDeleteTrack,
   onUpdateTrack,
+  onUpdateClip,
   onUpdateAudioClip,
   onUpdateTrackAutomation,
   onOpenTrackFx,
@@ -272,13 +285,13 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
     }, smooth ? 420 : 120);
   }, []);
 
-  // 60fps requestAnimationFrame playhead motion directly driven by authoritative Web Audio clock
+  // Unthrottled native refresh rate (60Hz / 90Hz / 120Hz+) playhead motion driven by Web Audio clock
   useEffect(() => {
     let raf = 0;
     const update = () => {
       const beat = audioEngine.getCurrentBeat();
       if (playheadRef.current) {
-        playheadRef.current.style.transform = `translate3d(${beat * pixelsPerBeat}px, 0, 0)`;
+        playheadRef.current.style.transform = `translate3d(${(beat * pixelsPerBeat).toFixed(2)}px, 0, 0)`;
       }
 
       // Auto-scroll smoothly when playing or recording with Follow Playhead enabled
@@ -299,7 +312,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
         }
       }
 
-      // Live real-time waveform capture while recording (16 crisp lines per beat, throttled UI updates)
+      // Live real-time waveform capture while recording (commit every half-beat so 120Hz playhead never hitches)
       if (isRecording) {
         const recBeats = Math.max(0, beat - recordStartBeat);
         const stepBeat = 0.0625;
@@ -310,7 +323,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
           while (arr.length < slot) arr.push(arr[arr.length - 1] ?? 0.04);
           arr[slot] = level;
           lastRecSampleBeatRef.current = slot * stepBeat;
-          if (arr.length % 4 === 0 || arr.length === 1) {
+          if (arr.length % 8 === 0 || arr.length === 1) {
             setLiveRecPeaks([...arr]);
           }
         }
@@ -775,6 +788,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
             durationSec={totalClipSec}
             peaks={slice}
             widthPx={clipWidthPx}
+            color={clip.color}
           />
           {fadeInPct > 0.5 && (
             <div
@@ -862,14 +876,14 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
 
   return (
     <section
-      className="flex flex-1 min-h-0 min-w-0 w-full flex-col overflow-hidden bg-[#0B0D12]"
+      className="flex flex-1 min-h-0 min-w-0 w-full flex-col overflow-hidden studio-timeline-stage"
       onClick={() => {
         setOpenToolbarMenu(null);
         setTrackMenuId(null);
       }}
     >
       {/* Sleek Grouped Timeline Toolbar */}
-      <div className="relative z-40 flex h-11 sm:h-10 shrink-0 items-center justify-between gap-2 border-b border-[#303542] bg-[#151821] px-2.5 sm:px-3">
+      <div className="relative z-40 flex h-11 sm:h-10 shrink-0 items-center justify-between gap-2 border-b border-[#3B82F6]/20 studio-timeline-ruler backdrop-blur-md px-2.5 sm:px-3 shadow-[0_4px_16px_-8px_rgba(239,68,68,0.18)]">
         <div className="flex items-center gap-1.5 shrink-0">
           <input
             ref={fileInputRef}
@@ -1332,6 +1346,10 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
       {selectedAudioEntry && (
         <div className="flex h-9 shrink-0 items-center gap-4 border-b border-[#303542] bg-[#0B0D12] px-3 overflow-x-auto studio-scroll text-[11px]">
           <div className="flex items-center gap-2 shrink-0 min-w-0">
+            <span
+              className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white/40"
+              style={{ backgroundColor: selectedAudioEntry.clip.color }}
+            />
             <span className="text-[10px] font-semibold text-[#646D82] uppercase tracking-wider">
               Clip
             </span>
@@ -1349,6 +1367,49 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
             {selectedAudioEntry.audio.reversed && (
               <span className="text-[10px] font-medium text-[#F87171]">Rev</span>
             )}
+          </div>
+
+          <div className="h-4 w-px bg-[#303542] shrink-0" />
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="text-[#9299AB]">Voice Color</span>
+            <div className="flex items-center gap-1">
+              {TRACK_COLORS.slice(0, 8).map((col) => (
+                <button
+                  key={col}
+                  type="button"
+                  onClick={() =>
+                    onUpdateClip(selectedAudioEntry.track.id, selectedAudioEntry.clip.id, {
+                      color: col,
+                    })
+                  }
+                  className={`h-3.5 w-3.5 rounded-full transition-transform ${
+                    selectedAudioEntry.clip.color.toLowerCase() === col.toLowerCase()
+                      ? 'ring-2 ring-white scale-115'
+                      : 'opacity-80 hover:opacity-100 hover:scale-110'
+                  }`}
+                  style={{ backgroundColor: col }}
+                  title={`Change recorded voice color to ${col}`}
+                  aria-label={`Change recorded voice color ${col}`}
+                />
+              ))}
+              <label
+                className="relative flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-full border border-white/50 bg-[conic-gradient(#EF4444,#F59E0B,#10B981,#3B82F6,#A855F7,#EF4444)] hover:scale-110 transition-transform"
+                title="Pick any custom color for this recorded voice"
+              >
+                <input
+                  type="color"
+                  value={selectedAudioEntry.clip.color}
+                  onChange={(e) =>
+                    onUpdateClip(selectedAudioEntry.track.id, selectedAudioEntry.clip.id, {
+                      color: e.target.value,
+                    })
+                  }
+                  className="sr-only"
+                  aria-label="Pick custom recorded voice color"
+                />
+              </label>
+            </div>
           </div>
 
           <div className="h-4 w-px bg-[#303542] shrink-0" />
@@ -1456,7 +1517,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
       <div
         ref={lanesRef}
         onScroll={handleContainerScroll}
-        className="relative isolate z-0 flex-1 min-h-0 min-w-0 w-full overflow-x-scroll overflow-y-auto overscroll-contain touch-pan-x touch-pan-y studio-scroll timeline-scroll bg-[#0B0D12]"
+        className="relative isolate z-0 flex-1 min-h-0 min-w-0 w-full overflow-x-scroll overflow-y-auto overscroll-contain touch-pan-x touch-pan-y studio-scroll timeline-scroll studio-timeline-stage"
       >
         <div
           style={{ width: headerWidth + timelineWidth, minWidth: headerWidth + timelineWidth }}
@@ -1465,12 +1526,12 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
           {/* Sticky Top Row: Top-Left Header Corner + Musical Ruler */}
           <div
             data-timeline-ruler="true"
-            className="sticky top-0 z-30 flex h-10 shrink-0 border-b border-[#303542] bg-[#151821]"
+            className="sticky top-0 z-30 flex h-10 shrink-0 border-b border-[#3B82F6]/20 studio-timeline-ruler backdrop-blur-md shadow-[0_2px_12px_-4px_rgba(239,68,68,0.16)]"
           >
-            {/* Fixed Top-Left Corner with 1-tap Shrink / Expand */}
+            {/* Fixed Top-Left Corner with 1-tap Shrink / Expand (Sleek Black Rail) */}
             <div
               style={{ width: headerWidth }}
-              className={`sticky left-0 z-40 flex h-full shrink-0 items-center border-r border-[#303542] bg-[#151821] text-[10px] text-[#9299AB] ${
+              className={`studio-black-corner sticky left-0 z-40 flex h-full shrink-0 items-center border-r text-[10px] ${
                 headersCollapsed ? 'justify-center px-1' : 'justify-between px-2 sm:px-2.5'
               }`}
             >
@@ -1478,7 +1539,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                 <button
                   type="button"
                   onClick={toggleHeadersCollapsed}
-                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#303542] bg-[#0B0D12] text-[#60A5FA] hover:border-[#3B82F6] hover:text-[#F1F3F9] transition-colors"
+                  className="studio-black-control flex h-7 w-7 items-center justify-center rounded-lg border text-[#F8FAFC] hover:border-[#EF4444] transition-colors"
                   title="Expand track headers"
                   aria-label="Expand track headers"
                 >
@@ -1491,7 +1552,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                       Tracks <span className="text-[#646D82]">({project.tracks.length})</span>
                     </span>
                     <span
-                      className="hidden sm:inline font-mono text-[#60A5FA] tabular-nums shrink-0"
+                      className="hidden sm:inline font-mono text-[#9CA6BA] tabular-nums shrink-0"
                       style={{ fontStyle: 'normal' }}
                     >
                       {project.bpm} · {project.timeSignature || '4/4'}
@@ -1500,7 +1561,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                   <button
                     type="button"
                     onClick={toggleHeadersCollapsed}
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#646D82] hover:bg-[#20242F] hover:text-[#F1F3F9] transition-colors"
+                    className="studio-black-control flex h-6 w-6 shrink-0 items-center justify-center rounded-md border transition-colors"
                     title="Shrink track headers"
                     aria-label="Shrink track headers"
                   >
@@ -1514,7 +1575,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
             <div
               onPointerDown={beginPlayheadScrub}
               style={{ width: timelineWidth }}
-              className="relative flex h-full shrink-0 cursor-ew-resize select-none bg-[#151821]"
+              className="relative flex h-full shrink-0 cursor-ew-resize select-none studio-timeline-ruler"
               title="Click or drag to reposition playhead (hold Shift for free scrub)"
             >
               {project.loopEnabled && (
@@ -1523,7 +1584,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                     e.stopPropagation();
                     onToggleLoopRegion(0, Math.min(totalBeats, beatsPerBar * 8));
                   }}
-                  className="pointer-events-none absolute top-0 h-1.5 bg-[#3B82F6] shadow-[0_0_8px_rgba(59,130,246,0.5)]"
+                  className="pointer-events-none absolute top-0 h-1.5 rounded-full studio-trim-line shadow-[0_0_12px_rgba(59,130,246,0.75)]"
                   style={{
                     left: project.loopStartBeat * pixelsPerBeat,
                     width: Math.max(8, (project.loopEndBeat - project.loopStartBeat) * pixelsPerBeat),
@@ -1583,11 +1644,11 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
           <div className="relative flex-1 pb-4">
             {project.tracks.length === 0 && (
               <div className="sticky left-0 flex w-[min(calc(100vw-1rem),32rem)] flex-col items-start px-3 py-8 sm:px-6 sm:py-12">
-                <div className="w-full rounded-2xl border border-[#303542] bg-[#151821]/95 p-5 sm:p-6 text-center shadow-2xl">
-                  <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#EF4444]/15 text-[#EF4444]">
+                <div className="w-full rounded-2xl border border-[#3B82F6]/35 studio-glass-surface p-5 sm:p-6 text-center shadow-[0_20px_48px_-14px_rgba(37,99,235,0.4)]">
+                  <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-[#EF4444]/40 bg-gradient-to-br from-[#EF4444]/28 to-[#3B82F6]/22 text-[#F87171] shadow-[0_8px_20px_-6px_rgba(239,68,68,0.5)]">
                     <Mic className="h-5 w-5" />
                   </div>
-                  <h3 className="font-display text-base font-bold text-[#F1F3F9]">
+                  <h3 className="font-display text-lg font-bold tracking-tight text-[#F1F3F9]">
                     Start Creating
                   </h3>
                   <p className="mt-1 text-xs text-[#9299AB]">
@@ -1640,7 +1701,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                 </div>
               </div>
             )}
-            {project.tracks.map((track) => {
+            {project.tracks.map((track, trackIdx) => {
               const isSelected = track.id === selectedTrackId;
               const isCollapsed = Boolean(collapsedTracks[track.id]);
               const isDropTarget = dragOverTrackId === track.id;
@@ -1652,26 +1713,30 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                 <div
                   key={track.id}
                   style={{ height: h }}
-                  className="flex border-b border-[#303542]"
+                  className={`flex border-b border-[#93C5FD]/10 ${
+                    isSelected
+                      ? 'bg-[#3B82F6]/[0.055]'
+                      : trackIdx % 2 === 1
+                        ? 'bg-[#EF4444]/[0.02]'
+                        : 'bg-[#60A5FA]/[0.015]'
+                  }`}
                 >
-                  {/* Sticky Left Track Header (Full or Compact 52px Rail) */}
+                  {/* Sticky Left Track Header (Full or Compact 52px Sleek Black Rail) */}
                   <div
                     onClick={() => onSelectTrack(track.id)}
                     style={{ width: headerWidth, height: h }}
                     title={headersCollapsed ? track.name : undefined}
-                    className={`sticky left-0 z-20 flex shrink-0 flex-col border-r border-[#303542] cursor-pointer transition-colors ${
+                    className={`sticky left-0 z-20 flex shrink-0 flex-col border-r cursor-pointer transition-colors ${
                       headersCollapsed
                         ? 'items-center justify-center gap-1.5 px-1 py-1.5'
                         : 'justify-between px-2.5 py-1.5'
-                    } ${
-                      isSelected ? 'bg-[#20242F]' : 'bg-[#151821] hover:bg-[#1B1F2B]'
-                    }`}
+                    } ${isSelected ? 'studio-black-rail studio-black-rail-selected' : 'studio-black-rail'}`}
                   >
                     {headersCollapsed ? (
                       <>
                         <span
-                          className={`relative flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#0B0D12] ${
-                            isSelected ? 'ring-2 ring-[#3B82F6] ring-offset-1 ring-offset-[#151821]' : ''
+                          className={`relative flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#050608] ${
+                            isSelected ? 'ring-2 ring-white ring-offset-1 ring-offset-[#050608]' : ''
                           }`}
                           style={{ backgroundColor: track.color }}
                         >
@@ -1687,8 +1752,8 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                               }}
                               className={`h-4 w-4 rounded text-[8px] font-bold leading-none transition-colors ${
                                 track.muted
-                                  ? 'bg-[#F59E0B] text-[#0B0D12]'
-                                  : 'bg-[#0B0D12] text-[#9299AB] border border-[#303542]'
+                                  ? 'bg-[#F59E0B] text-[#050608]'
+                                  : 'studio-black-control border'
                               }`}
                               title={`Mute ${track.name}`}
                               aria-label={`Mute ${track.name}`}
@@ -1705,7 +1770,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                                 className={`h-4 w-4 rounded text-[8px] font-bold leading-none transition-colors ${
                                   track.armed
                                     ? 'bg-[#FF4057] text-white'
-                                    : 'bg-[#0B0D12] text-[#9299AB] border border-[#303542]'
+                                    : 'studio-black-control border'
                                 }`}
                                 title={`Arm ${track.name}`}
                                 aria-label={`Arm ${track.name}`}
@@ -1716,7 +1781,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                           </div>
                         )}
                         {!isCollapsed && (
-                          <div className="h-1 w-8 overflow-hidden rounded-full bg-[#0B0D12]">
+                          <div className="studio-black-meter h-1 w-8 overflow-hidden rounded-full">
                             <div
                               className="h-full transition-all duration-75"
                               style={{
@@ -1764,11 +1829,13 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
 
                         {trackMenuId === track.id && (
                           <div
-                            className="absolute right-0 top-7 z-50 w-44 rounded-xl border border-[#303542] bg-[#20242F] p-1.5 shadow-2xl text-xs space-y-1"
+                            className="absolute right-0 top-7 z-50 w-48 rounded-xl border border-white/15 bg-[#0C0E14] p-2 shadow-2xl text-xs space-y-1.5"
                             onClick={(e) => e.stopPropagation()}
                           >
-                            <div className="px-1.5 py-1 text-[10px] text-[#9299AB]">Track Color</div>
-                            <div className="flex flex-wrap gap-1 px-1.5 pb-1">
+                            <div className="px-1 text-[10px] font-medium text-[#9CA6BA]">
+                              Voice &amp; Track Color
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 px-1 pb-1">
                               {TRACK_COLORS.map((col) => (
                                 <button
                                   key={col}
@@ -1777,11 +1844,27 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                                     onUpdateTrack(track.id, { color: col });
                                     setTrackMenuId(null);
                                   }}
-                                  className="h-4 w-4 rounded-full border border-black/30"
+                                  className={`h-4 w-4 rounded-full border border-black/40 transition-transform ${
+                                    track.color.toLowerCase() === col.toLowerCase()
+                                      ? 'ring-2 ring-white scale-110'
+                                      : 'hover:scale-110'
+                                  }`}
                                   style={{ backgroundColor: col }}
                                   aria-label={`Color ${col}`}
                                 />
                               ))}
+                              <label
+                                className="relative flex h-4 w-4 cursor-pointer items-center justify-center rounded-full border border-white/40 bg-[conic-gradient(#EF4444,#F59E0B,#10B981,#3B82F6,#A855F7,#EF4444)] hover:scale-110 transition-transform"
+                                title="Custom color"
+                              >
+                                <input
+                                  type="color"
+                                  value={track.color}
+                                  onChange={(e) => onUpdateTrack(track.id, { color: e.target.value })}
+                                  className="sr-only"
+                                  aria-label={`Custom color for ${track.name}`}
+                                />
+                              </label>
                             </div>
                             {onOpenTrackFx && (
                               <button
@@ -1832,14 +1915,14 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                             }}
                             className={`flex h-6 min-w-0 flex-1 items-center justify-between gap-1 rounded-md border px-2 text-[10px] font-medium transition-colors ${
                               isRaw
-                                ? 'border-[#303542] bg-[#0B0D12] text-[#9299AB] hover:border-[#3B82F6] hover:text-[#F1F3F9]'
-                                : 'border-[#3B82F6]/45 bg-[#3B82F6]/12 text-[#60A5FA] hover:border-[#3B82F6] hover:text-[#F1F3F9]'
+                                ? 'studio-black-control hover:border-[#3B82F6] hover:text-white'
+                                : 'border-[#3B82F6]/50 bg-[#3B82F6]/15 text-[#60A5FA] hover:border-[#3B82F6] hover:text-white'
                             }`}
                           >
                             <span className="truncate">
                               {isRaw ? 'Raw Voice · + Preset' : cleanName || 'Preset Active'}
                             </span>
-                            <span className="shrink-0 font-semibold text-[#9299AB]">
+                            <span className="shrink-0 font-semibold text-[#9CA6BA]">
                               {isRaw ? 'FX' : 'Edit'}
                             </span>
                           </button>
@@ -1853,7 +1936,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                                   fxPresetName: 'Raw Voice',
                                 })
                               }
-                              className="flex h-6 shrink-0 items-center rounded-md border border-[#303542] bg-[#0B0D12] px-1.5 text-[9px] font-semibold text-[#9299AB] hover:border-[#22C55E]/60 hover:text-[#22C55E] transition-colors"
+                              className="studio-black-control flex h-6 shrink-0 items-center rounded-md border px-1.5 text-[9px] font-semibold hover:border-[#22C55E]/60 hover:text-[#22C55E] transition-colors"
                               title="Switch back to pure Raw Voice (No FX)"
                             >
                               Raw
@@ -1874,8 +1957,8 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                           }}
                           className={`h-5.5 w-5.5 rounded text-[9px] font-bold transition-colors shrink-0 ${
                             track.muted
-                              ? 'bg-[#F59E0B] text-[#0B0D12]'
-                              : 'bg-[#0B0D12] text-[#9299AB] border border-[#303542] hover:text-[#F1F3F9]'
+                              ? 'bg-[#F59E0B] text-[#050608]'
+                              : 'studio-black-control border hover:text-white'
                           }`}
                           title="Mute track"
                         >
@@ -1889,8 +1972,8 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                           }}
                           className={`h-5.5 w-5.5 rounded text-[9px] font-bold transition-colors shrink-0 ${
                             track.solo
-                              ? 'bg-[#22C55E] text-[#0B0D12]'
-                              : 'bg-[#0B0D12] text-[#9299AB] border border-[#303542] hover:text-[#F1F3F9]'
+                              ? 'bg-[#22C55E] text-[#050608]'
+                              : 'studio-black-control border hover:text-white'
                           }`}
                           title="Solo track"
                         >
@@ -1906,7 +1989,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                             className={`h-5.5 w-5.5 rounded text-[9px] font-bold transition-colors shrink-0 ${
                               track.armed
                                 ? 'bg-[#FF4057] text-white'
-                                : 'bg-[#0B0D12] text-[#9299AB] border border-[#303542] hover:text-[#FF4057]'
+                                : 'studio-black-control border hover:text-[#FF4057]'
                             }`}
                             title="Ready to record on this track"
                           >
@@ -1933,7 +2016,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                         />
                       </div>
 
-                      <div className="h-1 w-full overflow-hidden rounded-full bg-[#0B0D12]">
+                      <div className="studio-black-meter h-1 w-full overflow-hidden rounded-full">
                         <div
                           className="h-full transition-all duration-75"
                           style={{
@@ -2010,11 +2093,13 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
 
                         {trackMenuId === track.id && (
                           <div
-                            className="absolute right-0 top-6 z-50 w-40 rounded-xl border border-[#303542] bg-[#20242F] p-1.5 shadow-2xl text-xs space-y-1"
+                            className="absolute right-0 top-6 z-50 w-44 rounded-xl border border-white/15 bg-[#0C0E14] p-2 shadow-2xl text-xs space-y-1.5"
                             onClick={(e) => e.stopPropagation()}
                           >
-                            <div className="px-1.5 py-1 text-[10px] text-[#9299AB]">Color</div>
-                            <div className="flex flex-wrap gap-1 px-1.5 pb-1">
+                            <div className="px-1 text-[10px] font-medium text-[#9CA6BA]">
+                              Voice &amp; Track Color
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 px-1 pb-1">
                               {TRACK_COLORS.map((col) => (
                                 <button
                                   key={col}
@@ -2023,11 +2108,27 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                                     onUpdateTrack(track.id, { color: col });
                                     setTrackMenuId(null);
                                   }}
-                                  className="h-4 w-4 rounded-full border border-black/30"
+                                  className={`h-4 w-4 rounded-full border border-black/40 transition-transform ${
+                                    track.color.toLowerCase() === col.toLowerCase()
+                                      ? 'ring-2 ring-white scale-110'
+                                      : 'hover:scale-110'
+                                  }`}
                                   style={{ backgroundColor: col }}
                                   aria-label={`Color ${col}`}
                                 />
                               ))}
+                              <label
+                                className="relative flex h-4 w-4 cursor-pointer items-center justify-center rounded-full border border-white/40 bg-[conic-gradient(#EF4444,#F59E0B,#10B981,#3B82F6,#A855F7,#EF4444)] hover:scale-110 transition-transform"
+                                title="Custom color"
+                              >
+                                <input
+                                  type="color"
+                                  value={track.color}
+                                  onChange={(e) => onUpdateTrack(track.id, { color: e.target.value })}
+                                  className="sr-only"
+                                  aria-label={`Custom color for ${track.name}`}
+                                />
+                              </label>
                             </div>
                             {onOpenTrackFx && (
                               <button
@@ -2137,31 +2238,31 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                               });
                               pushRecentFxPresetId(preset.id);
                             }}
-                            className="h-5 min-w-0 flex-1 rounded-md border border-[#303542] bg-[#0B0D12] px-1.5 text-[10px] text-[#60A5FA] focus:border-[#3B82F6] focus:outline-none truncate"
+                            className="studio-black-control h-5 min-w-0 flex-1 rounded-md border px-1.5 text-[10px] text-[#60A5FA] focus:border-[#3B82F6] focus:outline-none truncate"
                             aria-label={`FX preset for ${track.name}`}
                           >
                             <option value="" disabled>
                               {track.fxPresetName || 'Select FX preset'}
                             </option>
                             {myOptions.length > 0 && (
-                              <optgroup label="My Presets" className="bg-[#151821] text-[#60A5FA]">
+                              <optgroup label="My Presets" className="bg-[#0B0D12] text-[#60A5FA]">
                                 {myOptions.map((p) => (
-                                  <option key={p.id} value={p.id} className="bg-[#151821] text-[#F1F3F9]">
+                                  <option key={p.id} value={p.id} className="bg-[#0B0D12] text-[#F1F3F9]">
                                     {p.name}
                                   </option>
                                 ))}
                               </optgroup>
                             )}
-                            <optgroup label="FX Suite Presets" className="bg-[#151821] text-[#F87171]">
+                            <optgroup label="FX Suite Presets" className="bg-[#0B0D12] text-[#F87171]">
                               {suiteOptions.map((p) => (
-                                <option key={p.id} value={p.id} className="bg-[#151821] text-[#F1F3F9]">
+                                <option key={p.id} value={p.id} className="bg-[#0B0D12] text-[#F1F3F9]">
                                   {p.name}
                                 </option>
                               ))}
                             </optgroup>
-                            <optgroup label="Classic Presets" className="bg-[#151821] text-[#9299AB]">
+                            <optgroup label="Classic Presets" className="bg-[#0B0D12] text-[#9299AB]">
                               {builtInOptions.map((p) => (
-                                <option key={p.id} value={p.id} className="bg-[#151821] text-[#F1F3F9]">
+                                <option key={p.id} value={p.id} className="bg-[#0B0D12] text-[#F1F3F9]">
                                   {p.name}
                                 </option>
                               ))}
@@ -2174,7 +2275,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                                 onSelectTrack(track.id);
                                 onOpenTrackFx(track);
                               }}
-                              className="h-5 shrink-0 rounded-md border border-[#303542] bg-[#0B0D12] px-1.5 text-[9px] font-semibold text-[#F1F3F9] hover:border-[#3B82F6] hover:text-[#60A5FA]"
+                              className="studio-black-control h-5 shrink-0 rounded-md border px-1.5 text-[9px] font-semibold hover:border-[#3B82F6] hover:text-[#60A5FA]"
                             >
                               FX
                             </button>
@@ -2195,8 +2296,8 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                             }}
                             className={`h-5 w-5 rounded text-[9px] font-bold transition-colors shrink-0 ${
                               track.muted
-                                ? 'bg-[#F59E0B] text-[#0B0D12]'
-                                : 'bg-[#0B0D12] text-[#9299AB] border border-[#303542] hover:text-[#F1F3F9]'
+                                ? 'bg-[#F59E0B] text-[#050608]'
+                                : 'studio-black-control border hover:text-white'
                             }`}
                             title="Mute track"
                           >
@@ -2210,8 +2311,8 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                             }}
                             className={`h-5 w-5 rounded text-[9px] font-bold transition-colors shrink-0 ${
                               track.solo
-                                ? 'bg-[#22C55E] text-[#0B0D12]'
-                                : 'bg-[#0B0D12] text-[#9299AB] border border-[#303542] hover:text-[#F1F3F9]'
+                                ? 'bg-[#22C55E] text-[#050608]'
+                                : 'studio-black-control border hover:text-white'
                             }`}
                             title="Solo track"
                           >
@@ -2227,7 +2328,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                               className={`h-5 w-5 rounded text-[9px] font-bold transition-colors shrink-0 ${
                                 track.armed
                                   ? 'bg-[#FF4057] text-white'
-                                  : 'bg-[#0B0D12] text-[#9299AB] border border-[#303542] hover:text-[#FF4057]'
+                                  : 'studio-black-control border hover:text-[#FF4057]'
                               }`}
                               title="Arm track for recording"
                             >
@@ -2280,7 +2381,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                           />
                         </div>
 
-                        <div className="h-1 w-full overflow-hidden rounded-full bg-[#0B0D12]">
+                        <div className="studio-black-meter h-1 w-full overflow-hidden rounded-full">
                           <div
                             className="h-full transition-all duration-75"
                             style={{
@@ -2319,13 +2420,13 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                         <div
                           key={barIdx}
                           style={{ width: barWidthPx }}
-                          className="h-full shrink-0 border-r border-[#303542]/65 flex"
+                          className="h-full shrink-0 border-r border-[#93C5FD]/12 flex"
                         >
                           {showBeatTicks &&
                             Array.from({ length: beatsPerBar }).map((__, beatIdx) => (
                               <div
                                 key={beatIdx}
-                                className="flex-1 border-r border-[#1A1E29] last:border-r-0"
+                                className="flex-1 border-r border-[#93C5FD]/[0.05] last:border-r-0"
                               />
                             ))}
                         </div>
@@ -2353,6 +2454,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                       const isClipSelected = clip.id === selectedClipId;
                       const clipDurSec = beatsToSeconds(clip.durationBeats, project.bpm);
                       const clipWidthPx = Math.max(22, clip.durationBeats * pixelsPerBeat);
+                      const headerTextColor = getClipHeaderTextColor(clip.color);
                       return (
                         <div
                           key={clip.id}
@@ -2364,26 +2466,51 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                           style={{
                             left: clip.startBeat * pixelsPerBeat,
                             width: clipWidthPx,
-                            backgroundColor: `${clip.color}2B`,
-                            borderColor: isClipSelected ? '#3B82F6' : `${clip.color}99`,
+                            background: `linear-gradient(180deg, ${clip.color}30 0%, rgba(5, 8, 18, 0.58) 100%)`,
+                            borderColor: isClipSelected ? '#FFFFFF' : `${clip.color}CC`,
+                            boxShadow: isClipSelected
+                              ? `0 0 0 1.5px ${clip.color}, 0 8px 22px -6px ${clip.color}88`
+                              : 'inset 0 1px 0 rgba(255,255,255,0.16), 0 4px 12px -4px rgba(4,10,28,0.45)',
                           }}
-                          className={`group absolute top-1 bottom-1 flex flex-col overflow-hidden rounded-lg border select-none cursor-grab active:cursor-grabbing ${
-                            isClipSelected ? 'ring-1 ring-[#3B82F6] shadow-lg' : ''
-                          }`}
+                          className="group absolute top-1 bottom-1 flex flex-col overflow-hidden rounded-xl border select-none cursor-grab active:cursor-grabbing"
                         >
                           <div
-                            className="flex h-4.5 shrink-0 items-center justify-between gap-1.5 px-2 text-[10px] font-semibold text-[#F1F3F9]"
-                            style={{ backgroundColor: `${clip.color}5E` }}
+                            className="flex h-4.5 shrink-0 items-center justify-between gap-1.5 px-2 text-[10px] font-semibold"
+                            style={{
+                              backgroundColor: `${clip.color}B8`,
+                              color: headerTextColor,
+                            }}
                           >
                             <span className="truncate">{clip.name}</span>
-                            {clipWidthPx >= 86 && (
-                              <span
-                                className="shrink-0 font-mono text-[9px] text-white/80 tabular-nums"
-                                style={{ fontStyle: 'normal' }}
-                              >
-                                {formatClipDuration(clipDurSec)}
-                              </span>
-                            )}
+                            <div className="flex items-center gap-1 shrink-0">
+                              {clipWidthPx >= 56 && (
+                                <label
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="relative flex h-3 w-3 cursor-pointer items-center justify-center rounded-full border border-white/70 shadow-xs opacity-80 group-hover:opacity-100 hover:scale-125 transition-transform"
+                                  style={{ backgroundColor: clip.color }}
+                                  title="Change recorded voice color"
+                                >
+                                  <input
+                                    type="color"
+                                    value={clip.color}
+                                    onChange={(e) =>
+                                      onUpdateClip(track.id, clip.id, { color: e.target.value })
+                                    }
+                                    className="sr-only"
+                                    aria-label={`Change color of ${clip.name}`}
+                                  />
+                                </label>
+                              )}
+                              {clipWidthPx >= 92 && (
+                                <span
+                                  className="shrink-0 font-mono text-[9px] opacity-85 tabular-nums"
+                                  style={{ fontStyle: 'normal' }}
+                                >
+                                  {formatClipDuration(clipDurSec)}
+                                </span>
+                              )}
+                            </div>
                           </div>
                           {!isCollapsed && (
                             <div className="flex-1 min-h-0 px-0.5 py-0.5">
@@ -2430,7 +2557,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                               <WaveformLines
                                 peaks={liveRecPeaks}
                                 widthPx={recWidthPx}
-                                color="#FFFFFF"
+                                color={track.color}
                               />
                             </div>
                           )}

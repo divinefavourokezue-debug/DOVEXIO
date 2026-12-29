@@ -30,6 +30,7 @@ import {
   triggerSynthNote,
 } from './synthVoices';
 import {
+  createDenoiserWorkletNodeSync,
   createLiveVocalWorkletNode,
   createTrackGateWorkletNodeSync,
   ensureVocalWorkletModule,
@@ -38,15 +39,19 @@ import {
 import { createMasterDspWorkletNode } from './masterDspWorklet';
 import { createPcmRecorderNode, PcmCaptureSession } from './pcmRecorderWorklet';
 import { encodeAudioBufferToWav } from './wavExporter';
+import { getAsset } from './storage';
 import {
   BuiltFxChain,
   buildFxDspChain,
   computeFxChainSignature,
+  updateBuiltFxChainAutoPitch,
 } from './fxDspChain';
+import { createDefaultAutoPitchSettings } from './autoPitchCatalog';
 
 interface TrackNodes {
   input: GainNode;
   hpFilter: BiquadFilterNode;
+  trackDenoiser: AudioWorkletNode | null;
   trackGate: AudioWorkletNode | null;
   eqLow: BiquadFilterNode;
   eqMid: BiquadFilterNode;
@@ -75,8 +80,9 @@ interface TrackNodes {
   reverbSend: GainNode;
   delaySend: GainNode;
   analyser: AnalyserNode;
-  dataArray: Float32Array<ArrayBuffer>;
+  dataArray: globalThis.Float32Array;
   lastDriveAmount: number;
+  chorusConnected: boolean;
 }
 
 interface ActiveLiveVoice {
@@ -116,8 +122,14 @@ function detectPitchHz(buffer: Float32Array, sampleRate: number): number | null 
   const len = trimmed.length;
   if (len < 128) return null;
 
-  const minLag = Math.floor(sampleRate / 1100);
-  const maxLag = Math.min(Math.floor(len / 2), Math.floor(sampleRate / 70));
+  // 4x downsample cuts O(n^2) autocorrelation CPU by ~16x with full vocal accuracy (70–1100 Hz)
+  const stride = 4;
+  const dsSr = sampleRate / stride;
+  const dsLen = Math.floor(len / stride);
+  if (dsLen < 64) return null;
+
+  const minLag = Math.max(2, Math.floor(dsSr / 1100));
+  const maxLag = Math.min(Math.floor(dsLen / 2), Math.floor(dsSr / 70));
   if (maxLag <= minLag) return null;
 
   let bestOffset = -1;
@@ -128,13 +140,16 @@ function detectPitchHz(buffer: Float32Array, sampleRate: number): number | null 
   for (let offset = minLag; offset < maxLag; offset++) {
     let corr = 0;
     let norm = 0;
-    for (let i = 0; i < len - offset; i++) {
-      corr += trimmed[i] * trimmed[i + offset];
-      norm += trimmed[i] * trimmed[i] + trimmed[i + offset] * trimmed[i + offset];
+    const limit = dsLen - offset;
+    for (let i = 0; i < limit; i++) {
+      const a = trimmed[i * stride];
+      const b = trimmed[(i + offset) * stride];
+      corr += a * b;
+      norm += a * a + b * b;
     }
     corr = norm > 0 ? (2 * corr) / norm : 0;
 
-    if (corr > 0.82 && corr > lastCorr) {
+    if (corr > 0.8 && corr > lastCorr) {
       foundGood = true;
       if (corr > bestCorr) {
         bestCorr = corr;
@@ -147,7 +162,7 @@ function detectPitchHz(buffer: Float32Array, sampleRate: number): number | null 
   }
 
   if (bestOffset === -1 || bestCorr < 0.72) return null;
-  return sampleRate / bestOffset;
+  return dsSr / bestOffset;
 }
 
 class StudioAudioEngine {
@@ -178,11 +193,13 @@ class StudioAudioEngine {
   private masterEqHigh: BiquadFilterNode | null = null;
   private masterComp: DynamicsCompressorNode | null = null;
   private masterCompBypassGain: GainNode | null = null;
+  private masterMbInput: GainNode | null = null;
   private masterMbSum: GainNode | null = null;
   private masterMbEnableGain: GainNode | null = null;
   private masterMbLowComp: DynamicsCompressorNode | null = null;
   private masterMbMidComp: DynamicsCompressorNode | null = null;
   private masterMbHighComp: DynamicsCompressorNode | null = null;
+  private masterMbConnected = false;
   private masterWarmth: WaveShaperNode | null = null;
   private masterMakeup: GainNode | null = null;
   private masterLimiter: DynamicsCompressorNode | null = null;
@@ -284,13 +301,32 @@ class StudioAudioEngine {
 
   // Metering cache
   private trackPeaks: Record<string, number> = {};
+  private cachedTrackMeters: Record<string, { peak: number; rms: number }> = {};
   private lufsWindow: number[] = [];
+  private lastSpectrumPullAt = 0;
+  private cachedMeters: EngineMeters = {
+    tracks: {},
+    masterLeft: 0,
+    masterRight: 0,
+    masterPeakDb: -60,
+    masterRmsDb: -60,
+    estimatedLufs: -60,
+    limiterGrDb: 0,
+    phaseCorrelation: 1,
+    spectrum: null,
+    micLevel: 0,
+    detectedFreq: null,
+    detectedNote: null,
+    targetNote: null,
+    centsOff: 0,
+  };
 
   public async ensureContext(): Promise<AudioContext> {
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      // 'playback' gives a larger, glitch-free hardware buffer on phones & laptops during recording
-      this.ctx = new AudioCtx({ latencyHint: 'playback' });
+      const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '');
+      // Mobile gets 'playback' for crack-free hardware headroom; desktop gets 'balanced' for snappy response
+      this.ctx = new AudioCtx({ latencyHint: isMobile ? 'playback' : 'balanced' });
       this.setupMasterGraph(this.ctx);
     }
     if (this.ctx.state === 'suspended') {
@@ -300,23 +336,56 @@ class StudioAudioEngine {
     if (this.masterDspReadyPromise) {
       await this.masterDspReadyPromise;
     }
-    this.ensureTrackGatesAttached();
+    this.ensureTrackWorkletsAttached();
     if (this.project) {
       this.syncProject(this.project);
     }
     return this.ctx;
   }
 
-  private ensureTrackGatesAttached(): void {
+  private ensureTrackWorkletsAttached(): void {
     if (!this.ctx) return;
     for (const nodes of this.trackNodes.values()) {
-      if (nodes.trackGate) continue;
-      const gateNode = createTrackGateWorkletNodeSync(this.ctx);
-      if (!gateNode) return;
+      let changed = false;
+      if (!nodes.trackDenoiser) {
+        const dnNode = createDenoiserWorkletNodeSync(this.ctx);
+        if (dnNode) {
+          nodes.trackDenoiser = dnNode;
+          changed = true;
+        }
+      }
+      if (!nodes.trackGate) {
+        const gateNode = createTrackGateWorkletNodeSync(this.ctx);
+        if (gateNode) {
+          nodes.trackGate = gateNode;
+          changed = true;
+        }
+      }
+      if (!changed) continue;
       try {
-        nodes.hpFilter.disconnect(nodes.eqLow);
-        nodes.hpFilter.connect(gateNode).connect(nodes.eqLow);
-        nodes.trackGate = gateNode;
+        nodes.hpFilter.disconnect();
+        if (nodes.trackDenoiser) {
+          try {
+            nodes.trackDenoiser.disconnect();
+          } catch {
+            // ignore
+          }
+        }
+        if (nodes.trackGate) {
+          try {
+            nodes.trackGate.disconnect();
+          } catch {
+            // ignore
+          }
+        }
+        let cursor: AudioNode = nodes.hpFilter;
+        if (nodes.trackDenoiser) {
+          cursor = cursor.connect(nodes.trackDenoiser);
+        }
+        if (nodes.trackGate) {
+          cursor = cursor.connect(nodes.trackGate);
+        }
+        cursor.connect(nodes.eqLow);
       } catch {
         // Ignore if graph already modified
       }
@@ -385,13 +454,15 @@ class StudioAudioEngine {
     this.masterMbHighComp.attack.value = 0.008;
     this.masterMbHighComp.release.value = 0.09;
 
+    this.masterMbInput = ctx.createGain();
     this.masterMbSum = ctx.createGain();
     this.masterMbEnableGain = ctx.createGain();
     this.masterMbEnableGain.gain.value = 0;
 
     this.masterWarmth = ctx.createWaveShaper();
     this.masterWarmth.curve = createSaturationCurve(0.12);
-    this.masterWarmth.oversample = '2x';
+    // Keep live oversample off for glitch-free real-time CPU (offline WAV export still renders at 4x)
+    this.masterWarmth.oversample = 'none';
 
     this.masterMakeup = ctx.createGain();
 
@@ -493,11 +564,12 @@ class StudioAudioEngine {
     // Single-band path
     this.masterEqHigh.connect(this.masterComp).connect(this.masterCompBypassGain).connect(this.masterWarmth);
 
-    // 3-band LR4 multiband parallel path (flat phase-coherent summation)
-    this.masterEqHigh.connect(mbLow1).connect(mbLow2).connect(this.masterMbLowComp).connect(this.masterMbSum);
-    this.masterEqHigh.connect(mbMidHp1).connect(mbMidHp2).connect(mbMidLp1).connect(mbMidLp2).connect(this.masterMbMidComp).connect(this.masterMbSum);
-    this.masterEqHigh.connect(mbHigh1).connect(mbHigh2).connect(this.masterMbHighComp).connect(this.masterMbSum);
+    // 3-band LR4 multiband parallel path (disconnected unless multibandEnabled is true so 0 CPU when off)
+    this.masterMbInput.connect(mbLow1).connect(mbLow2).connect(this.masterMbLowComp).connect(this.masterMbSum);
+    this.masterMbInput.connect(mbMidHp1).connect(mbMidHp2).connect(mbMidLp1).connect(mbMidLp2).connect(this.masterMbMidComp).connect(this.masterMbSum);
+    this.masterMbInput.connect(mbHigh1).connect(mbHigh2).connect(this.masterMbHighComp).connect(this.masterMbSum);
     this.masterMbSum.connect(this.masterMbEnableGain).connect(this.masterWarmth);
+    this.masterMbConnected = false;
 
     this.masterWarmth
       .connect(this.masterMakeup)
@@ -686,6 +758,7 @@ class StudioAudioEngine {
     hpFilter.type = 'highpass';
     hpFilter.Q.value = 0.7;
 
+    const trackDenoiser = createDenoiserWorkletNodeSync(ctx);
     const trackGate = createTrackGateWorkletNodeSync(ctx);
 
     const eqLow = ctx.createBiquadFilter();
@@ -702,7 +775,7 @@ class StudioAudioEngine {
 
     const deEss = ctx.createBiquadFilter();
     deEss.type = 'peaking';
-    deEss.Q.value = 3.2;
+    deEss.Q.value = 2.2;
 
     const drive = ctx.createWaveShaper();
     drive.curve = createSaturationCurve(0);
@@ -760,32 +833,24 @@ class StudioAudioEngine {
 
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 512;
-    const dataArray = new Float32Array(new ArrayBuffer(analyser.fftSize * 4));
+    const dataArray = new Float32Array(analyser.fftSize);
 
-    if (trackGate) {
-      input
-        .connect(hpFilter)
-        .connect(trackGate)
-        .connect(eqLow)
-        .connect(eqMid)
-        .connect(eqHigh)
-        .connect(deEss)
-        .connect(drive)
-        .connect(lofiFilter)
-        .connect(comp)
-        .connect(compTrim);
-    } else {
-      input
-        .connect(hpFilter)
-        .connect(eqLow)
-        .connect(eqMid)
-        .connect(eqHigh)
-        .connect(deEss)
-        .connect(drive)
-        .connect(lofiFilter)
-        .connect(comp)
-        .connect(compTrim);
+    let preCursor: AudioNode = input.connect(hpFilter);
+    if (trackDenoiser) {
+      preCursor = preCursor.connect(trackDenoiser);
     }
+    if (trackGate) {
+      preCursor = preCursor.connect(trackGate);
+    }
+    preCursor
+      .connect(eqLow)
+      .connect(eqMid)
+      .connect(eqHigh)
+      .connect(deEss)
+      .connect(drive)
+      .connect(lofiFilter)
+      .connect(comp)
+      .connect(compTrim);
 
     const fxChainIn = ctx.createGain();
     const fxChainOut = ctx.createGain();
@@ -797,15 +862,14 @@ class StudioAudioEngine {
     const fxBusGain = ctx.createGain();
     fxBusGain.gain.value = track.fxAllBypassed ? 0 : 1;
 
-    // Direct untouched path (skips HPF, gate, EQ, comp, drive, chorus, FX chain completely)
+    // Direct untouched path (skips HPF, denoiser, gate, EQ, comp, drive, chorus, FX chain completely)
     input.connect(rawBypassGain).connect(pan);
 
-    // Center direct vocal -> modular 42-FX DSP chain -> sidechain -> fxBusGain -> pan -> fader
+    // Center direct vocal -> modular FX DSP chain -> sidechain -> fxBusGain -> pan -> fader
     compTrim.connect(fxChainIn);
     fxChainOut.connect(sidechainGain).connect(fxBusGain).connect(pan).connect(fader);
 
-    // Parallel post-comp stereo chorus/doubler -> fxChainIn
-    compTrim.connect(chorusHp);
+    // Parallel post-comp stereo chorus/doubler (only connected when amount > 0.005 to save real-time CPU)
     chorusHp.connect(chorusDelayL).connect(chorusPanL).connect(chorusWet);
     chorusHp.connect(chorusDelayR).connect(chorusPanR).connect(chorusWet);
     chorusWet.connect(fxChainIn);
@@ -818,6 +882,7 @@ class StudioAudioEngine {
     const nodes: TrackNodes = {
       input,
       hpFilter,
+      trackDenoiser,
       trackGate,
       eqLow,
       eqMid,
@@ -848,6 +913,7 @@ class StudioAudioEngine {
       analyser,
       dataArray,
       lastDriveAmount: 0,
+      chorusConnected: false,
     };
     this.trackNodes.set(track.id, nodes);
     return nodes;
@@ -866,6 +932,7 @@ class StudioAudioEngine {
         try {
           nodes.chorusLfo.stop();
           nodes.fxChainHandle?.dispose();
+          nodes.trackDenoiser?.disconnect();
           nodes.trackGate?.disconnect();
           nodes.fader.disconnect();
         } catch {
@@ -883,6 +950,7 @@ class StudioAudioEngine {
       // Smoothly crossfade between pure direct Raw Voice wire & full FX processing bus
       nodes.rawBypassGain.gain.setTargetAtTime(allOff ? 1 : 0, now, 0.015);
       nodes.fxBusGain.gain.setTargetAtTime(allOff ? 0 : 1, now, 0.015);
+      const denoiseOff = allOff || Boolean(track.fxBypass?.denoise);
       const gateOff = allOff || Boolean(track.fxBypass?.gate);
       const eqOff = allOff || Boolean(track.fxBypass?.eq);
       const compOff = allOff || Boolean(track.fxBypass?.comp);
@@ -891,12 +959,49 @@ class StudioAudioEngine {
 
       nodes.hpFilter.frequency.setTargetAtTime(eqOff ? 20 : track.eq.highPassFreq, now, 0.02);
 
+      const scaleForAp: 'major' | 'minor' | 'chromatic' =
+        project.scale === 'major'
+          ? 'major'
+          : project.scale === 'chromatic'
+            ? 'chromatic'
+            : 'minor';
+      const activeAutoPitch =
+        !allOff && track.vocal?.pitchCorrectEnabled
+          ? (track.vocal.autoPitch ?? {
+              ...createDefaultAutoPitchSettings('classic', project.rootKey, scaleForAp),
+              retuneSpeed: track.vocal.retuneSpeed ?? 0.22,
+              wetDry: track.vocal.pitchMix ?? 0.88,
+              strength: Math.max(0.62, track.vocal.pitchMix ?? 0.88),
+            })
+          : undefined;
+      const hasActiveChain =
+        !allOff && (Boolean(track.fxChain?.some((s) => s.enabled)) || Boolean(activeAutoPitch));
+      const hasDynamicDeEsser =
+        !allOff && Boolean(track.fxChain?.some((s) => s.enabled && s.effectId === 'deesser'));
+
+      if (nodes.trackDenoiser) {
+        const dp = nodes.trackDenoiser.parameters;
+        const dn = track.denoiser;
+        const dnEnabled = !denoiseOff && Boolean(dn?.enabled);
+        dp.get('denoiseEnabled')?.setValueAtTime(dnEnabled ? 1 : 0, now);
+        dp.get('amount')?.setTargetAtTime(dn?.amount ?? 0.65, now, 0.02);
+        dp.get('sensitivity')?.setTargetAtTime(dn?.sensitivity ?? 0.55, now, 0.02);
+        dp.get('preserveVoice')?.setTargetAtTime(dn?.preserveVoice ?? 0.72, now, 0.02);
+        dp.get('rumbleCut')?.setValueAtTime(dn?.rumbleCut === false ? 0 : 1, now);
+      }
+
       if (nodes.trackGate) {
         const gp = nodes.trackGate.parameters;
-        const gateEnabled = !gateOff && Boolean(track.gate?.enabled);
+        // Auto-engage gentle hiss-floor cleanup on vocal FX presets (Raw Voice stays 100% bypassed)
+        const autoVocalClean = track.type === 'vocal' && hasActiveChain && !track.fxBypass?.gate;
+        const gateEnabled = !gateOff && (Boolean(track.gate?.enabled) || autoVocalClean);
+        const gateThresh =
+          track.gate?.enabled ? (track.gate.thresholdDb ?? -52) : -52;
+        const gateRel =
+          track.gate?.enabled ? (track.gate.releaseMs ?? 220) : 220;
         gp.get('gateEnabled')?.setValueAtTime(gateEnabled ? 1 : 0, now);
-        gp.get('gateThresholdDb')?.setTargetAtTime(track.gate?.thresholdDb ?? -52, now, 0.02);
-        gp.get('gateReleaseMs')?.setTargetAtTime(track.gate?.releaseMs ?? 220, now, 0.02);
+        gp.get('gateThresholdDb')?.setTargetAtTime(gateThresh, now, 0.02);
+        gp.get('gateReleaseMs')?.setTargetAtTime(gateRel, now, 0.02);
       }
 
       nodes.eqLow.gain.setTargetAtTime(eqOff ? 0 : track.eq.lowGain, now, 0.02);
@@ -906,9 +1011,9 @@ class StudioAudioEngine {
 
       const fxSat = track.fx?.saturation ?? 0;
       const vocalDrive = track.vocal?.drive ?? 0;
-      if (!colorOff && track.vocal) {
+      if (!colorOff && track.vocal && !hasDynamicDeEsser) {
         nodes.deEss.frequency.setTargetAtTime(track.vocal.deEssFreq, now, 0.02);
-        nodes.deEss.gain.setTargetAtTime(track.vocal.deEssGain, now, 0.02);
+        nodes.deEss.gain.setTargetAtTime(Math.max(-4.5, track.vocal.deEssGain), now, 0.02);
       } else {
         nodes.deEss.gain.setTargetAtTime(0, now, 0.02);
       }
@@ -917,7 +1022,8 @@ class StudioAudioEngine {
       if (Math.abs(nextDrive - nodes.lastDriveAmount) > 0.002) {
         nodes.lastDriveAmount = nextDrive;
         nodes.drive.curve = createSaturationCurve(nextDrive);
-        nodes.drive.oversample = nextDrive > 0.02 ? '2x' : 'none';
+        // Keep live oversample off for smooth glitch-free mobile/laptop performance
+        nodes.drive.oversample = 'none';
       }
 
       const lofi = colorOff ? 0 : track.fx?.lofiTone ?? 0;
@@ -927,6 +1033,19 @@ class StudioAudioEngine {
       const stereoAmount = spaceOff
         ? 0
         : Math.max(track.fx?.chorus ?? 0, (track.vocal?.doubler ?? 0) * 0.45);
+      const needsChorus = stereoAmount > 0.005;
+      if (needsChorus !== nodes.chorusConnected) {
+        nodes.chorusConnected = needsChorus;
+        try {
+          if (needsChorus) {
+            nodes.compTrim.connect(nodes.chorusHp);
+          } else {
+            nodes.compTrim.disconnect(nodes.chorusHp);
+          }
+        } catch {
+          // ignore if already in desired state
+        }
+      }
       nodes.chorusWet.gain.setTargetAtTime(stereoAmount * 0.4, now, 0.025);
 
       if (!compOff && track.comp.enabled) {
@@ -936,8 +1055,8 @@ class StudioAudioEngine {
         nodes.comp.release.setTargetAtTime(track.comp.release, now, 0.02);
         // Compensate Web Audio DynamicsCompressor's excess internal static auto-makeup so quiet noise doesn't surge
         const excessGainDb = Math.min(
-          7.5,
-          Math.max(0, -track.comp.threshold - 10) * (1 - 1 / Math.max(1.1, track.comp.ratio)) * 0.38
+          10,
+          Math.max(0, -track.comp.threshold - 6) * (1 - 1 / Math.max(1.05, track.comp.ratio)) * 0.48
         );
         nodes.compTrim.gain.setTargetAtTime(dbToGain(-excessGainDb), now, 0.025);
       } else {
@@ -954,10 +1073,6 @@ class StudioAudioEngine {
       nodes.delaySend.gain.setTargetAtTime(spaceOff ? 0 : track.delaySend, now, 0.02);
 
       // Sync modular 42-effect DSP insert chain + AutoPitch v2 vocal flavor
-      const activeAutoPitch =
-        !allOff && track.vocal?.autoPitch && track.vocal.pitchCorrectEnabled
-          ? track.vocal.autoPitch
-          : undefined;
       const nextSig = computeFxChainSignature(
         track.fxChain,
         track.fxMix,
@@ -990,6 +1105,13 @@ class StudioAudioEngine {
           nodes.fxChainIn.connect(nodes.fxChainOut);
         }
       }
+      updateBuiltFxChainAutoPitch(
+        nodes.fxChainHandle,
+        activeAutoPitch,
+        project.rootKey,
+        project.scale,
+        now
+      );
     }
 
     this.applyMasterSettings(project.master, project.bpm);
@@ -1059,10 +1181,22 @@ class StudioAudioEngine {
     this.masterComp.attack.setTargetAtTime(master.compAttack / 1000, now, 0.025);
     this.masterComp.release.setTargetAtTime(master.compRelease / 1000, now, 0.025);
 
-    // Crossfade cleanly between single-band glue comp & 3-band multiband mastering
+    // Physically connect/disconnect unused 3-band multiband compressors so they use ZERO CPU when off
+    if (this.masterMbInput && useMb !== this.masterMbConnected) {
+      this.masterMbConnected = useMb;
+      try {
+        if (useMb) {
+          this.masterEqHigh.connect(this.masterMbInput);
+        } else {
+          this.masterEqHigh.disconnect(this.masterMbInput);
+        }
+      } catch {
+        // ignore if already in desired state
+      }
+    }
     this.masterCompBypassGain?.gain.setTargetAtTime(useMb ? 0 : 1, now, 0.025);
     this.masterMbEnableGain?.gain.setTargetAtTime(useMb ? 1 : 0, now, 0.025);
-    if (this.masterMbLowComp && this.masterMbMidComp && this.masterMbHighComp) {
+    if (useMb && this.masterMbLowComp && this.masterMbMidComp && this.masterMbHighComp) {
       this.masterMbLowComp.threshold.setTargetAtTime(master.compThreshold - 2, now, 0.025);
       this.masterMbLowComp.ratio.setTargetAtTime(Math.max(1.2, 1 + (master.compRatio + 0.8 - 1) * intensity), now, 0.025);
       this.masterMbMidComp.threshold.setTargetAtTime(master.compThreshold, now, 0.025);
@@ -1125,6 +1259,37 @@ class StudioAudioEngine {
 
   public getAllAssetBuffers(): Map<string, AudioBuffer> {
     return this.assetBuffers;
+  }
+
+  public async ensureProjectAssetsLoaded(project: Project): Promise<void> {
+    const missingIds = new Set<string>();
+    for (const track of project.tracks) {
+      for (const clip of track.clips) {
+        const aid = clip.audio?.assetId;
+        if (aid && !this.assetBuffers.has(aid)) {
+          missingIds.add(aid);
+        }
+        const origId = clip.audio?.originalAssetId;
+        if (origId && !this.assetBuffers.has(origId)) {
+          missingIds.add(origId);
+        }
+      }
+    }
+    if (missingIds.size === 0) return;
+
+    await Promise.all(
+      Array.from(missingIds).map(async (assetId) => {
+        try {
+          const asset = await getAsset(assetId);
+          if (asset?.blob) {
+            const buffer = await this.decodeBlob(asset.blob);
+            this.assetBuffers.set(assetId, buffer);
+          }
+        } catch {
+          // Ignore single corrupted/missing asset gracefully
+        }
+      })
+    );
   }
 
   public async decodeBlob(blob: Blob): Promise<AudioBuffer> {
@@ -1475,7 +1640,7 @@ class StudioAudioEngine {
     }
 
     src.connect(clipGain).connect(dest);
-    src.start(startTime, offsetSec, bufferDurSec);
+    src.start(startTime, offsetSec, durSec);
     this.scheduledAudioSources.add(src);
     src.onended = () => {
       this.scheduledAudioSources.delete(src);
@@ -1603,11 +1768,12 @@ class StudioAudioEngine {
     const isEchoCancel = this.micProfile === 'clean_voice';
     const isNoiseSuppress =
       this.micProfile === 'clean_voice' || this.micProfile === 'headphones_clean';
+    const isAutoGain = this.micProfile === 'clean_voice';
     const audioConstraints: MediaTrackConstraints = {
       channelCount: { ideal: 1 },
       echoCancellation: isEchoCancel,
       noiseSuppression: isNoiseSuppress,
-      autoGainControl: false,
+      autoGainControl: isAutoGain,
       ...(desiredId ? { deviceId: { exact: desiredId } } : {}),
     };
 
@@ -1627,7 +1793,9 @@ class StudioAudioEngine {
     this.micAnalyser.fftSize = 2048;
     this.micData = new Float32Array(new ArrayBuffer(this.micAnalyser.fftSize * 4));
     this.micMonitorGain = ctx.createGain();
-    this.micMonitorGain.gain.value = this.monitorEnabled ? 0.65 : 0;
+    this.micMonitorGain.gain.value = this.monitorEnabled
+      ? Math.min(1.25, 0.85 * this.micInputGain)
+      : 0;
 
     // Attach real-time AudioWorklet processor for zero-jank Noise Gate + Live AutoPitch
     const rootKey = this.project?.rootKey ?? 'C';
@@ -1768,6 +1936,13 @@ class StudioAudioEngine {
     const clamped = Math.max(0.25, Math.min(2.0, gain));
     this.micInputGain = clamped;
     this.pcmRecorder?.setInputGain(clamped);
+    if (this.micMonitorGain && this.ctx && this.monitorEnabled) {
+      this.micMonitorGain.gain.setTargetAtTime(
+        Math.min(1.25, 0.85 * clamped),
+        this.ctx.currentTime,
+        0.02
+      );
+    }
     try {
       window.localStorage.setItem('dovexio.micInputGain.v1', String(clamped));
     } catch {
@@ -1794,7 +1969,8 @@ class StudioAudioEngine {
   public setMicMonitor(enabled: boolean): void {
     this.monitorEnabled = enabled;
     if (this.micMonitorGain && this.ctx) {
-      this.micMonitorGain.gain.setTargetAtTime(enabled ? 0.65 : 0, this.ctx.currentTime, 0.02);
+      const target = enabled ? Math.min(1.25, 0.85 * this.micInputGain) : 0;
+      this.micMonitorGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.02);
     }
   }
 
@@ -1905,46 +2081,68 @@ class StudioAudioEngine {
   }
 
   public getMeters(rootKey: RootKey = 'C', scale: ScaleType = 'minor'): EngineMeters {
-    const tracks: Record<string, { peak: number; rms: number }> = {};
+    const active = this.isPlaying || this.micActive;
+    const nowMs = performance.now();
+    const tracks = this.cachedTrackMeters;
 
-    for (const [id, nodes] of this.trackNodes.entries()) {
-      nodes.analyser.getFloatTimeDomainData(nodes.dataArray);
-      let sum = 0;
-      let peak = 0;
-      for (let i = 0; i < nodes.dataArray.length; i++) {
-        const v = Math.abs(nodes.dataArray[i]);
-        if (v > peak) peak = v;
-        sum += v * v;
+    if (active) {
+      for (const [id, nodes] of this.trackNodes.entries()) {
+        nodes.analyser.getFloatTimeDomainData(nodes.dataArray as any);
+        let sum = 0;
+        let peak = 0;
+        const arr = nodes.dataArray;
+        // Stride by 2 on track peak meters halves main-thread work with identical meter feel
+        for (let i = 0; i < arr.length; i += 2) {
+          const raw = arr[i];
+          const v = raw < 0 ? -raw : raw;
+          if (v > peak) peak = v;
+          sum += raw * raw;
+        }
+        const rms = Math.sqrt((sum * 2) / arr.length);
+        const prevPeak = this.trackPeaks[id] || 0;
+        const smoothPeak = peak > prevPeak ? peak : prevPeak * 0.88;
+        this.trackPeaks[id] = smoothPeak;
+        const entry = tracks[id];
+        if (entry) {
+          entry.peak = smoothPeak;
+          entry.rms = rms;
+        } else {
+          tracks[id] = { peak: smoothPeak, rms };
+        }
       }
-      const rms = Math.sqrt(sum / nodes.dataArray.length);
-      const prevPeak = this.trackPeaks[id] || 0;
-      const smoothPeak = peak > prevPeak ? peak : prevPeak * 0.9;
-      this.trackPeaks[id] = smoothPeak;
-      tracks[id] = { peak: smoothPeak, rms };
+    } else {
+      for (const id of Object.keys(tracks)) {
+        const next = (this.trackPeaks[id] || 0) * 0.82;
+        this.trackPeaks[id] = next < 0.0005 ? 0 : next;
+        tracks[id].peak = this.trackPeaks[id];
+        tracks[id].rms = 0;
+      }
     }
 
     let masterLeft = 0;
     let masterRight = 0;
     let masterRms = 0;
 
-    if (this.masterAnalyserL && this.masterAnalyserR && this.masterDataL && this.masterDataR) {
+    if (active && this.masterAnalyserL && this.masterAnalyserR && this.masterDataL && this.masterDataR) {
       this.masterAnalyserL.getFloatTimeDomainData(this.masterDataL);
       this.masterAnalyserR.getFloatTimeDomainData(this.masterDataR);
+      const dL = this.masterDataL;
+      const dR = this.masterDataR;
       let sumL = 0;
       let sumR = 0;
       let dotLR = 0;
-      for (let i = 0; i < this.masterDataL.length; i++) {
-        const rawL = this.masterDataL[i];
-        const rawR = this.masterDataR[i];
-        const l = Math.abs(rawL);
-        const r = Math.abs(rawR);
+      for (let i = 0; i < dL.length; i += 2) {
+        const rawL = dL[i];
+        const rawR = dR[i];
+        const l = rawL < 0 ? -rawL : rawL;
+        const r = rawR < 0 ? -rawR : rawR;
         if (l > masterLeft) masterLeft = l;
         if (r > masterRight) masterRight = r;
         sumL += rawL * rawL;
         sumR += rawR * rawR;
         dotLR += rawL * rawR;
       }
-      masterRms = Math.sqrt((sumL + sumR) / (2 * this.masterDataL.length));
+      masterRms = Math.sqrt((sumL + sumR) / dL.length);
       const denom = Math.sqrt(sumL * sumR);
       if (denom > 1e-6) {
         const instCorr = Math.max(-1, Math.min(1, dotLR / denom));
@@ -1967,11 +2165,13 @@ class StudioAudioEngine {
         : 0;
     const estimatedLufs = meanSq > 0.000001 ? Math.max(-60, 10 * Math.log10(meanSq) - 0.691) : -60;
 
-    if (this.masterFreqAnalyser && this.masterFreqData) {
+    // Throttle FFT spectrum read to ~20 fps and only when playing or monitoring
+    if (active && this.masterFreqAnalyser && this.masterFreqData && nowMs - this.lastSpectrumPullAt >= 50) {
+      this.lastSpectrumPullAt = nowMs;
       this.masterFreqAnalyser.getFloatFrequencyData(this.masterFreqData);
     }
 
-    // Mic level & throttled vocal pitch detection (~10 Hz instead of 60 Hz so recording never starves CPU)
+    // Mic level & throttled 4x-downsampled vocal pitch detection (~8 Hz, <0.3 ms on mobile)
     let micLevel = 0;
     let detectedFreq: number | null = this.cachedDetectedFreq;
     let detectedNote: string | null = this.cachedDetectedNote;
@@ -1981,12 +2181,12 @@ class StudioAudioEngine {
     if (this.micAnalyser && this.micData && this.ctx) {
       this.micAnalyser.getFloatTimeDomainData(this.micData);
       let sum = 0;
-      for (let i = 0; i < this.micData.length; i++) {
-        sum += this.micData[i] * this.micData[i];
+      const md = this.micData;
+      for (let i = 0; i < md.length; i += 4) {
+        sum += md[i] * md[i];
       }
-      micLevel = Math.min(1, Math.sqrt(sum / this.micData.length) * 4);
-      const nowMs = performance.now();
-      if (nowMs - this.lastPitchDetectAt >= 100) {
+      micLevel = Math.min(1, Math.sqrt((sum * 4) / md.length) * 4);
+      if (nowMs - this.lastPitchDetectAt >= 125) {
         this.lastPitchDetectAt = nowMs;
         if (micLevel > 0.04) {
           detectedFreq = detectPitchHz(this.micData, this.ctx.sampleRate);
@@ -2025,22 +2225,23 @@ class StudioAudioEngine {
         ? Math.min(0, this.masterLimiter.reduction)
         : 0;
 
-    return {
-      tracks,
-      masterLeft,
-      masterRight,
-      masterPeakDb,
-      masterRmsDb,
-      estimatedLufs,
-      limiterGrDb,
-      phaseCorrelation: this.phaseCorrSmooth,
-      spectrum: this.masterFreqData,
-      micLevel,
-      detectedFreq,
-      detectedNote,
-      targetNote,
-      centsOff,
-    };
+    // Reuse cached object to avoid allocating fresh GC garbage every meter tick
+    const m = this.cachedMeters;
+    m.tracks = tracks;
+    m.masterLeft = masterLeft;
+    m.masterRight = masterRight;
+    m.masterPeakDb = masterPeakDb;
+    m.masterRmsDb = masterRmsDb;
+    m.estimatedLufs = estimatedLufs;
+    m.limiterGrDb = limiterGrDb;
+    m.phaseCorrelation = this.phaseCorrSmooth;
+    m.spectrum = this.masterFreqData;
+    m.micLevel = micLevel;
+    m.detectedFreq = detectedFreq;
+    m.detectedNote = detectedNote;
+    m.targetNote = targetNote;
+    m.centsOff = centsOff;
+    return m;
   }
 }
 

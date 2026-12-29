@@ -66,47 +66,107 @@ export const MixerConsole: React.FC<MixerConsoleProps> = ({
 
   useEffect(() => {
     let raf = 0;
-    const draw = () => {
-      const m = metersRef.current;
-      project.tracks.forEach((t) => {
-        const el = meterRefs.current[t.id];
-        if (!el) return;
-        const lv = m.tracks[t.id]?.peak ?? 0;
-        const pct = Math.min(100, lv * 100);
-        el.style.height = `${pct}%`;
-      });
+    let prevTs = 0;
+    const smoothTracks: Record<string, number> = {};
+    let smoothL = 0;
+    let smoothR = 0;
+    let smoothGr = 0;
+    let smoothCorr = 1;
+    const smoothBins = new Float32Array(40);
+    let lastLufs = '';
+    let lastPeak = '';
+    let lastGr = '';
+    let lastCorrText = '';
+    let lastGrColor = '';
+    let lastCorrColor = '';
 
+    // Unthrottled native refresh rate (60Hz / 90Hz / 120Hz / 144Hz) with GPU-only transforms
+    const draw = (ts: number) => {
+      const dt = prevTs === 0 ? 1 / 60 : Math.min(0.05, Math.max(0.001, (ts - prevTs) / 1000));
+      prevTs = ts;
+      const m = metersRef.current;
+
+      const atkAlpha = 1 - Math.exp(-dt / 0.012);
+      const relAlpha = 1 - Math.exp(-dt / 0.082);
+      const fastAlpha = 1 - Math.exp(-dt / 0.035);
+
+      for (let tIdx = 0; tIdx < project.tracks.length; tIdx++) {
+        const t = project.tracks[tIdx];
+        const el = meterRefs.current[t.id];
+        if (!el) continue;
+        const target = Math.max(0, Math.min(1, m.tracks[t.id]?.peak ?? 0));
+        const cur = smoothTracks[t.id] ?? 0;
+        const next = cur + (target - cur) * (target > cur ? atkAlpha : relAlpha);
+        const clamped = next < 0.0008 ? 0 : next;
+        smoothTracks[t.id] = clamped;
+        el.style.transform = `scaleY(${clamped.toFixed(4)})`;
+      }
+
+      const tgtL = Math.max(0, Math.min(1, m.masterLeft));
+      smoothL += (tgtL - smoothL) * (tgtL > smoothL ? atkAlpha : relAlpha);
+      if (smoothL < 0.0008) smoothL = 0;
       if (masterLRef.current) {
-        const l = Math.min(100, m.masterLeft * 100);
-        masterLRef.current.style.height = `${l}%`;
+        masterLRef.current.style.transform = `scaleY(${smoothL.toFixed(4)})`;
       }
+
+      const tgtR = Math.max(0, Math.min(1, m.masterRight));
+      smoothR += (tgtR - smoothR) * (tgtR > smoothR ? atkAlpha : relAlpha);
+      if (smoothR < 0.0008) smoothR = 0;
       if (masterRRef.current) {
-        const r = Math.min(100, m.masterRight * 100);
-        masterRRef.current.style.height = `${r}%`;
+        masterRRef.current.style.transform = `scaleY(${smoothR.toFixed(4)})`;
       }
+
       if (lufsRef.current) {
-        lufsRef.current.textContent = m.estimatedLufs <= -59 ? '-∞' : m.estimatedLufs.toFixed(1);
+        const text = m.estimatedLufs <= -59 ? '-∞' : m.estimatedLufs.toFixed(1);
+        if (text !== lastLufs) {
+          lastLufs = text;
+          lufsRef.current.textContent = text;
+        }
       }
       if (peakDbRef.current) {
-        peakDbRef.current.textContent = m.masterPeakDb <= -59 ? '-∞' : m.masterPeakDb.toFixed(1);
+        const text = m.masterPeakDb <= -59 ? '-∞' : m.masterPeakDb.toFixed(1);
+        if (text !== lastPeak) {
+          lastPeak = text;
+          peakDbRef.current.textContent = text;
+        }
       }
+
       const gr = Math.min(0, m.limiterGrDb ?? 0);
       if (grDbRef.current) {
-        grDbRef.current.textContent = gr < -0.1 ? `${gr.toFixed(1)}` : '0.0';
+        const text = gr < -0.1 ? `${gr.toFixed(1)}` : '0.0';
+        if (text !== lastGr) {
+          lastGr = text;
+          grDbRef.current.textContent = text;
+        }
       }
+      const tgtGr = Math.max(0, Math.min(1, Math.abs(gr) / 12));
+      smoothGr += (tgtGr - smoothGr) * (tgtGr > smoothGr ? atkAlpha : relAlpha);
+      if (smoothGr < 0.0008) smoothGr = 0;
       if (grBarRef.current) {
-        const grPct = Math.min(100, (Math.abs(gr) / 12) * 100);
-        grBarRef.current.style.height = `${grPct}%`;
-        grBarRef.current.style.backgroundColor = Math.abs(gr) > 6 ? '#FF4057' : '#EF4444';
+        grBarRef.current.style.transform = `scaleY(${smoothGr.toFixed(4)})`;
+        const col = Math.abs(gr) > 6 ? '#FF4057' : '#EF4444';
+        if (col !== lastGrColor) {
+          lastGrColor = col;
+          grBarRef.current.style.backgroundColor = col;
+        }
       }
+
       const corr = Math.max(-1, Math.min(1, m.phaseCorrelation ?? 1));
+      smoothCorr += (corr - smoothCorr) * fastAlpha;
       if (corrDotRef.current) {
-        corrDotRef.current.style.left = `${((corr + 1) / 2) * 100}%`;
-        corrDotRef.current.style.backgroundColor =
-          corr < 0 ? '#FF4057' : corr < 0.3 ? '#F59E0B' : '#22C55E';
+        corrDotRef.current.style.transform = `translate3d(${(smoothCorr * 50).toFixed(2)}%, 0, 0)`;
+        const col = corr < 0 ? '#FF4057' : corr < 0.3 ? '#F59E0B' : '#22C55E';
+        if (col !== lastCorrColor) {
+          lastCorrColor = col;
+          corrDotRef.current.style.backgroundColor = col;
+        }
       }
       if (corrLabelRef.current) {
-        corrLabelRef.current.textContent = `${corr >= 0 ? '+' : ''}${corr.toFixed(2)}`;
+        const text = `${corr >= 0 ? '+' : ''}${corr.toFixed(2)}`;
+        if (text !== lastCorrText) {
+          lastCorrText = text;
+          corrLabelRef.current.textContent = text;
+        }
       }
 
       const canvas = spectrumCanvasRef.current;
@@ -122,7 +182,10 @@ export const MixerConsole: React.FC<MixerConsoleProps> = ({
           for (let i = 0; i < bins; i++) {
             const idx = Math.min(data.length - 1, Math.floor(Math.pow(i / bins, 1.8) * (data.length * 0.7)));
             const db = data[idx];
-            const norm = Math.max(0.03, Math.min(1, (db + 90) / 72));
+            const tgt = Math.max(0.03, Math.min(1, (db + 90) / 72));
+            const cur = smoothBins[i] || 0.03;
+            const norm = cur + (tgt - cur) * (tgt > cur ? atkAlpha : relAlpha);
+            smoothBins[i] = norm;
             const barH = norm * h;
             ctx.fillStyle = norm > 0.85 ? '#FF4057' : i % 2 === 0 ? '#3B82F6' : '#EF4444';
             ctx.globalAlpha = 0.25 + norm * 0.7;
@@ -274,9 +337,9 @@ export const MixerConsole: React.FC<MixerConsoleProps> = ({
                     ref={(el) => {
                       meterRefs.current[track.id] = el;
                     }}
-                    className="absolute bottom-[1px] left-[1px] right-[1px] studio-led-mask"
+                    className="h-full w-full origin-bottom will-change-transform studio-led-mask"
                     style={{
-                      height: '0%',
+                      transform: 'scaleY(0)',
                       background: 'linear-gradient(to top, #22C55E 0%, #22C55E 64%, #F59E0B 84%, #FF4057 100%)',
                     }}
                   />
@@ -936,13 +999,15 @@ export const MixerConsole: React.FC<MixerConsoleProps> = ({
 
           <div className="flex items-center gap-2 text-[9px] text-[#646D82]">
             <span>-1</span>
-            <div className="relative h-1.5 flex-1 rounded-full studio-lcd border border-[#303542]">
+            <div className="relative h-1.5 flex-1 overflow-hidden rounded-full studio-lcd border border-[#303542]">
               <div className="absolute left-1/2 top-0 bottom-0 w-px bg-[#303542]" />
               <div
                 ref={corrDotRef}
-                className="absolute top-1/2 h-2.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-sm bg-[#22C55E]"
-                style={{ left: '100%' }}
-              />
+                className="pointer-events-none absolute inset-0 flex items-center justify-center will-change-transform"
+                style={{ transform: 'translate3d(48%, 0, 0)' }}
+              >
+                <div className="h-2.5 w-1.5 rounded-sm bg-[#22C55E]" />
+              </div>
             </div>
             <span>+1</span>
             <span ref={corrLabelRef} className="w-8 text-right font-mono tabular-nums text-[#9299AB]">
@@ -1064,9 +1129,9 @@ export const MixerConsole: React.FC<MixerConsoleProps> = ({
             <div className="relative h-full w-2 overflow-hidden rounded-sm bg-[#06080C]">
               <div
                 ref={masterLRef}
-                className="absolute bottom-0 left-0 right-0 studio-led-mask"
+                className="h-full w-full origin-bottom will-change-transform studio-led-mask"
                 style={{
-                  height: '0%',
+                  transform: 'scaleY(0)',
                   background: 'linear-gradient(to top, #22C55E 0%, #22C55E 65%, #F59E0B 85%, #FF4057 100%)',
                 }}
               />
@@ -1074,9 +1139,9 @@ export const MixerConsole: React.FC<MixerConsoleProps> = ({
             <div className="relative h-full w-2 overflow-hidden rounded-sm bg-[#06080C]">
               <div
                 ref={masterRRef}
-                className="absolute bottom-0 left-0 right-0 studio-led-mask"
+                className="h-full w-full origin-bottom will-change-transform studio-led-mask"
                 style={{
-                  height: '0%',
+                  transform: 'scaleY(0)',
                   background: 'linear-gradient(to top, #22C55E 0%, #22C55E 65%, #F59E0B 85%, #FF4057 100%)',
                 }}
               />
@@ -1084,8 +1149,8 @@ export const MixerConsole: React.FC<MixerConsoleProps> = ({
             <div className="relative h-full w-1.5 overflow-hidden rounded-sm bg-[#06080C]">
               <div
                 ref={grBarRef}
-                className="absolute top-0 left-0 right-0 studio-led-mask"
-                style={{ height: '0%', backgroundColor: '#EF4444' }}
+                className="h-full w-full origin-top will-change-transform studio-led-mask"
+                style={{ transform: 'scaleY(0)', backgroundColor: '#EF4444' }}
               />
             </div>
           </div>

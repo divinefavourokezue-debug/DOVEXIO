@@ -86,6 +86,14 @@ export interface TrackNoiseGate {
   releaseMs: number;   // 25 to 450 ms
 }
 
+export interface TrackDenoiser {
+  enabled: boolean;
+  amount: number;        // 0 to 1 spectral reduction depth
+  sensitivity: number;   // 0 to 1 noise threshold sensitivity
+  preserveVoice: number; // 0 to 1 formant/transient protection
+  rumbleCut: boolean;    // 75 Hz sub-rumble high-pass
+}
+
 export interface TrackSidechain {
   enabled: boolean;
   amount: number;      // 0 to 1 (up to -18 dB duck on kick hits)
@@ -163,6 +171,7 @@ export interface AudioClipData {
   fadeOut: number;     // beats
   reversed?: boolean;
   tunedApplied?: boolean;
+  denoisedApplied?: boolean;
   peaks: number[];     // normalized peaks for timeline drawing
 }
 
@@ -205,8 +214,10 @@ export interface Track {
   delaySend: number;  // 0 to 1
   fx?: TrackInsertFx;
   gate?: TrackNoiseGate;
+  denoiser?: TrackDenoiser;
   sidechain?: TrackSidechain;
   fxBypass?: {
+    denoise?: boolean;
     gate?: boolean;
     eq?: boolean;
     comp?: boolean;
@@ -337,12 +348,16 @@ export interface EngineMeters {
 export const TRACK_COLORS = [
   '#3B82F6', // Electric Blue
   '#EF4444', // Crimson Red
-  '#60A5FA', // Sky Blue
-  '#10B981', // Emerald Meter
-  '#FB7185', // Coral Red
-  '#F59E0B', // Warm Ochre
-  '#2563EB', // Royal Blue
-  '#14B8A6', // Seafoam Teal
+  '#38BDF8', // Sky Cyan
+  '#EC4899', // Magenta Pink
+  '#10B981', // Emerald Green
+  '#A855F7', // Neon Violet
+  '#F59E0B', // Warm Gold
+  '#F97316', // Sunset Orange
+  '#06B6D4', // Ocean Teal
+  '#84CC16', // Bright Lime
+  '#F8FAFC', // Pure White
+  '#6366F1', // Deep Indigo
 ];
 
 export const SYNTH_PRESETS: Record<SynthPresetId, { label: string; settings: SynthSettings }> = {
@@ -531,77 +546,77 @@ export const VOCAL_PRESETS: Record<VocalPresetId, VocalPresetBundle> = {
   studio_warm: {
     label: 'Studio Warm',
     description: 'Tube-inspired chest warmth, gentle opto leveling, velvet plate.',
-    eq: { lowGain: 1.0, midGain: -0.8, midFreq: 420, highGain: 1.6, highPassFreq: 85 },
-    comp: { enabled: true, threshold: -18, ratio: 2.6, attack: 0.018, release: 0.18 },
-    reverbSend: 0.2,
+    eq: { lowGain: 1.2, midGain: -1.4, midFreq: 380, highGain: 1.8, highPassFreq: 85 },
+    comp: { enabled: true, threshold: -18, ratio: 2.8, attack: 0.018, release: 0.19 },
+    reverbSend: 0.18,
     delaySend: 0.08,
     vocal: {
       presetId: 'studio_warm',
-      drive: 0.06,
+      drive: 0.07,
       pitchCorrectEnabled: false,
-      retuneSpeed: 0.55,
-      humanize: 0.45,
-      pitchMix: 0.65,
+      retuneSpeed: 0.52,
+      humanize: 0.42,
+      pitchMix: 0.68,
       doubler: 0.08,
       deEssFreq: 6600,
-      deEssGain: -2.0,
+      deEssGain: -2.2,
     },
   },
   crisp_pop: {
     label: 'Crisp Pop',
-    description: 'Forward air presence, tight compression, modern sheen.',
-    eq: { lowGain: -1.5, midGain: 1.2, midFreq: 2800, highGain: 4.0, highPassFreq: 115 },
-    comp: { enabled: true, threshold: -22, ratio: 4.2, attack: 0.008, release: 0.12 },
-    reverbSend: 0.28,
-    delaySend: 0.16,
+    description: 'Silky forward presence, smooth leveling, polished studio plate.',
+    eq: { lowGain: -0.6, midGain: -1.5, midFreq: 380, highGain: 2.6, highPassFreq: 105 },
+    comp: { enabled: true, threshold: -20, ratio: 3.6, attack: 0.01, release: 0.14 },
+    reverbSend: 0.2,
+    delaySend: 0.12,
     vocal: {
       presetId: 'crisp_pop',
-      drive: 0.16,
+      drive: 0.1,
       pitchCorrectEnabled: true,
-      retuneSpeed: 0.2,
+      retuneSpeed: 0.18,
       humanize: 0.2,
-      pitchMix: 0.92,
-      doubler: 0.28,
-      deEssFreq: 7200,
-      deEssGain: -4,
+      pitchMix: 0.9,
+      doubler: 0.18,
+      deEssFreq: 6900,
+      deEssGain: -3.2,
     },
   },
   airy_rnb: {
     label: 'Airy R&B',
-    description: 'Silky top end, lush hall space, smooth stereo slap delay.',
-    eq: { lowGain: 0.8, midGain: -0.8, midFreq: 900, highGain: 3.8, highPassFreq: 100 },
-    comp: { enabled: true, threshold: -21, ratio: 3.5, attack: 0.014, release: 0.22 },
-    reverbSend: 0.42,
-    delaySend: 0.24,
+    description: 'Silky top end, velvet hall space, smooth stereo slap delay.',
+    eq: { lowGain: 0.8, midGain: -1.6, midFreq: 360, highGain: 2.8, highPassFreq: 90 },
+    comp: { enabled: true, threshold: -19, ratio: 3.2, attack: 0.015, release: 0.2 },
+    reverbSend: 0.28,
+    delaySend: 0.16,
     vocal: {
       presetId: 'airy_rnb',
-      drive: 0.18,
+      drive: 0.1,
       pitchCorrectEnabled: true,
-      retuneSpeed: 0.28,
-      humanize: 0.3,
-      pitchMix: 0.88,
-      doubler: 0.35,
-      deEssFreq: 6800,
-      deEssGain: -3.5,
+      retuneSpeed: 0.24,
+      humanize: 0.26,
+      pitchMix: 0.86,
+      doubler: 0.22,
+      deEssFreq: 6700,
+      deEssGain: -2.8,
     },
   },
   radio_rap: {
     label: 'Radio Rap',
-    description: 'Punchy midrange cut, fast peak control, dry upfront grit.',
-    eq: { lowGain: -2.0, midGain: 2.5, midFreq: 1950, highGain: 2.8, highPassFreq: 125 },
-    comp: { enabled: true, threshold: -24, ratio: 5.5, attack: 0.005, release: 0.09 },
-    reverbSend: 0.1,
-    delaySend: 0.14,
+    description: 'Punchy midrange focus, controlled peaks, upfront booth clarity.',
+    eq: { lowGain: -0.8, midGain: 1.4, midFreq: 2150, highGain: 2.0, highPassFreq: 115 },
+    comp: { enabled: true, threshold: -21, ratio: 4.2, attack: 0.007, release: 0.11 },
+    reverbSend: 0.12,
+    delaySend: 0.1,
     vocal: {
       presetId: 'radio_rap',
-      drive: 0.34,
+      drive: 0.18,
       pitchCorrectEnabled: true,
       retuneSpeed: 0.12,
-      humanize: 0.12,
-      pitchMix: 0.95,
-      doubler: 0.1,
-      deEssFreq: 7400,
-      deEssGain: -4.5,
+      humanize: 0.14,
+      pitchMix: 0.9,
+      doubler: 0.08,
+      deEssFreq: 7100,
+      deEssGain: -3.4,
     },
   },
 };

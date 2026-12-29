@@ -83,7 +83,6 @@ import {
 } from './lib/customPresets';
 import { AppSidebar } from './components/AppSidebar';
 import { MobileBottomNav } from './components/MobileBottomNav';
-import { FloatingTransport } from './components/FloatingTransport';
 import { CommandPalette, PaletteAction } from './components/CommandPalette';
 import { NewProjectModal } from './components/NewProjectModal';
 import { ProjectHub } from './components/ProjectHub';
@@ -100,7 +99,6 @@ import { MasteringWorkspace } from './components/MasteringWorkspace';
 import { SettingsView } from './components/SettingsView';
 import { SavePresetModal } from './components/SavePresetModal';
 import { ExportModal } from './components/ExportModal';
-import { OfflineIndicator } from './components/OfflineIndicator';
 import { StemlineLogo } from './components/StemlineLogo';
 import { SplashIntro } from './components/SplashIntro';
 import { SectionIntro } from './components/SectionIntro';
@@ -334,14 +332,23 @@ export default function App() {
     return audioEngine.onBeatChange((b) => setCurrentBeat(b));
   }, []);
 
-  // High-frequency metering loop (outside React state)
+  // High-responsiveness meter feed (~60 Hz when active, ~8 Hz when idle) for 120Hz GPU interpolation
   useEffect(() => {
     let raf = 0;
-    const poll = () => {
-      metersRef.current = audioEngine.getMeters(
-        activeProject?.rootKey ?? 'C',
-        activeProject?.scale ?? 'minor'
-      );
+    let lastPoll = 0;
+    const poll = (ts: number) => {
+      const active =
+        audioEngine.isMicrophoneActive() ||
+        audioEngine.getIsRecording() ||
+        audioEngine.getIsPlaying();
+      const interval = active ? 16 : 120;
+      if (ts - lastPoll >= interval) {
+        lastPoll = ts;
+        metersRef.current = audioEngine.getMeters(
+          activeProject?.rootKey ?? 'C',
+          activeProject?.scale ?? 'minor'
+        );
+      }
       raf = requestAnimationFrame(poll);
     };
     raf = requestAnimationFrame(poll);
@@ -689,6 +696,7 @@ export default function App() {
 
         const bpb = getBeatsPerBar(activeProject.timeSignature);
         const durBeats = Math.max(0.5, secondsToBeats(res.buffer.duration, activeProject.bpm));
+        const recordedClipId = generateId('clip');
         mutateProject((prev) => ({
           ...prev,
           totalBars: Math.max(
@@ -703,7 +711,7 @@ export default function App() {
                   clips: [
                     ...t.clips,
                     {
-                      id: generateId('clip'),
+                      id: recordedClipId,
                       name: `Take ${t.clips.length + 1}`,
                       type: 'audio',
                       startBeat: recordStartBeatRef.current,
@@ -723,6 +731,8 @@ export default function App() {
                 }
           ),
         }));
+        setSelectedTrackId(targetId);
+        setSelectedClipId(recordedClipId);
         setRecordTargetTrackIdState(null);
         showToast(
           res.clipped
@@ -910,7 +920,37 @@ export default function App() {
       mutateProject(
         (prev) => ({
           ...prev,
-          tracks: prev.tracks.map((t) => (t.id === trackId ? { ...t, ...patch } : t)),
+          tracks: prev.tracks.map((t) =>
+            t.id === trackId
+              ? {
+                  ...t,
+                  ...patch,
+                  ...(patch.color
+                    ? { clips: t.clips.map((c) => ({ ...c, color: patch.color! })) }
+                    : {}),
+                }
+              : t
+          ),
+        }),
+        false
+      );
+    },
+    [mutateProject]
+  );
+
+  const handleUpdateClip = useCallback(
+    (trackId: string, clipId: string, patch: Partial<Clip>) => {
+      mutateProject(
+        (prev) => ({
+          ...prev,
+          tracks: prev.tracks.map((t) =>
+            t.id !== trackId
+              ? t
+              : {
+                  ...t,
+                  clips: t.clips.map((c) => (c.id === clipId ? { ...c, ...patch } : c)),
+                }
+          ),
         }),
         false
       );
@@ -2263,6 +2303,7 @@ export default function App() {
               }));
             }}
             onUpdateTrack={handleUpdateTrack}
+            onUpdateClip={handleUpdateClip}
             onUpdateAudioClip={handleUpdateAudioClip}
             onUpdateTrackAutomation={handleUpdateTrackAutomation}
             onOpenTrackFx={(track) => {
@@ -2423,6 +2464,7 @@ export default function App() {
                   customPresets={customPresets}
                   onClose={() => setShowInspector(false)}
                   onUpdateTrack={handleUpdateTrack}
+                  onUpdateClip={handleUpdateClip}
                   onUpdateAudioClip={handleUpdateAudioClip}
                   onOpenFxEditor={(t) => {
                     setSelectedTrackId(t.id);
@@ -2454,6 +2496,7 @@ export default function App() {
                     customPresets={customPresets}
                     onClose={() => setShowInspector(false)}
                     onUpdateTrack={handleUpdateTrack}
+                    onUpdateClip={handleUpdateClip}
                     onUpdateAudioClip={handleUpdateAudioClip}
                     onOpenFxEditor={(t) => {
                       setShowInspector(false);
@@ -2492,7 +2535,7 @@ export default function App() {
             </div>
           )}
 
-          <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[#303542] bg-[#151821] px-2 sm:px-3 overflow-x-auto studio-scroll">
+          <div className="studio-red-bar flex h-10 shrink-0 items-center justify-between gap-2 border-b px-2 sm:px-3 overflow-x-auto studio-scroll shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]">
             <div className="flex items-center gap-1 shrink-0">
               {(
                 [
@@ -2514,15 +2557,13 @@ export default function App() {
                     }}
                     className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                       active
-                        ? tab.red
-                          ? 'bg-[#EF4444]/16 text-[#F1F3F9] border border-[#EF4444]/45'
-                          : 'bg-[#3B82F6]/18 text-[#F1F3F9] border border-[#3B82F6]/45'
-                        : 'text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9] border border-transparent'
+                        ? 'bg-black/35 text-white border border-white/35 shadow-xs'
+                        : 'text-white/85 hover:bg-black/20 hover:text-white border border-transparent'
                     }`}
                   >
                     <Icon
                       className={`h-3.5 w-3.5 ${
-                        active ? (tab.red ? 'text-[#EF4444]' : 'text-[#3B82F6]') : ''
+                        active ? 'text-[#FECACA]' : 'text-white/80'
                       }`}
                     />
                     <span>{tab.label}</span>
@@ -2535,7 +2576,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setDockExpanded((v) => !v)}
-                className="flex h-7 w-7 items-center justify-center rounded-md text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9]"
+                className="flex h-7 w-7 items-center justify-center rounded-md text-white/85 hover:bg-black/25 hover:text-white"
                 aria-label={dockExpanded ? 'Collapse studio panel' : 'Expand studio panel'}
               >
                 {dockExpanded ? (
@@ -2717,22 +2758,22 @@ export default function App() {
       <div className="flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden">
         {/* Slim Mobile Top Header (shown on <md screens when not inside TransportBar) */}
         {activeSection !== 'studio' && (
-          <header className="flex md:hidden h-13 shrink-0 items-center justify-between border-b border-[#303542] bg-[#151821] px-2.5 pt-[env(safe-area-inset-top)]">
+          <header className="studio-red-bar flex md:hidden h-13 shrink-0 items-center justify-between border-b px-2.5 pt-[env(safe-area-inset-top)] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="flex min-h-[44px] items-center gap-2 pr-2 text-sm font-bold text-[#F1F3F9]"
+              className="flex min-h-[44px] items-center gap-2 pr-2 text-sm font-bold text-white"
               aria-label="Open navigation menu"
             >
-              <span className="flex h-9 w-9 items-center justify-center rounded-lg active:bg-[#20242F]">
-                <Menu className="h-5 w-5 text-[#9299AB]" />
+              <span className="flex h-9 w-9 items-center justify-center rounded-lg active:bg-black/25">
+                <Menu className="h-5 w-5 text-white/90" />
               </span>
               <StemlineLogo size="sm" />
               <div className="flex flex-col leading-none text-left">
-                <span className="font-display text-sm font-bold tracking-wider text-[#F1F3F9]">
+                <span className="font-display text-sm font-bold tracking-wider text-white">
                   DOVEXIO
                 </span>
-                <span className="text-[8px] font-semibold tracking-[0.14em] text-[#9299AB]">
+                <span className="text-[8px] font-semibold tracking-[0.14em] text-[#FECACA]">
                   BY D.VORTEXX
                 </span>
               </div>
@@ -2742,20 +2783,20 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleToggleTheme}
-                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#303542] bg-[#0B0D12] text-[#9299AB]"
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-white/25 bg-black/30 text-white"
                 title={currentTheme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
                 aria-label={currentTheme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
               >
                 {currentTheme === 'light' ? (
-                  <Moon className="h-4 w-4 text-[#3B82F6]" />
+                  <Moon className="h-4 w-4 text-[#BAE6FD]" />
                 ) : (
-                  <Sun className="h-4 w-4 text-[#F59E0B]" />
+                  <Sun className="h-4 w-4 text-[#FDE68A]" />
                 )}
               </button>
               <button
                 type="button"
                 onClick={() => setCommandPaletteOpen(true)}
-                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#303542] bg-[#0B0D12] text-[#9299AB]"
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-white/25 bg-black/30 text-white/90"
                 aria-label="Quick search"
               >
                 <Command className="h-4 w-4" />
@@ -2769,7 +2810,7 @@ export default function App() {
                     targetSection: 'studio',
                   })
                 }
-                className="studio-brand-gradient flex h-9 items-center rounded-lg px-3 text-xs font-semibold text-white"
+                className="flex h-9 items-center rounded-lg border border-white/35 bg-black/35 px-3 text-xs font-semibold text-white hover:bg-black/45"
               >
                 New
               </button>
@@ -2892,23 +2933,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Persistent Floating Transport Bar outside Studio Timeline */}
-      {showFloatingTransport && activeProject && (
-        <FloatingTransport
-          project={activeProject}
-          isPlaying={isPlaying}
-          isRecording={isRecording}
-          currentBeat={currentBeat}
-          onTogglePlay={() => void handleTogglePlay()}
-          onStop={handleStop}
-          onToggleRecord={() => void handleToggleRecord()}
-          onToggleLoop={() =>
-            mutateProject((p) => ({ ...p, loopEnabled: !p.loopEnabled }), false)
-          }
-          onExpandStudio={() => setActiveSection('studio')}
-        />
-      )}
-
       {/* New Project Experience Modal */}
       {newProjectModal.open && (
         <NewProjectModal
@@ -2983,8 +3007,6 @@ export default function App() {
           </button>
         </div>
       )}
-
-      <OfflineIndicator />
     </div>
   );
 }

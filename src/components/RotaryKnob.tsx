@@ -191,7 +191,7 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
             d={trackD}
             fill="none"
             stroke="var(--border-subtle)"
-            strokeWidth={size === 'sm' ? 3 : 3.5}
+            strokeWidth={size === 'sm' ? 3.2 : 3.8}
             strokeLinecap="round"
           />
           {/* Subtle halo + active sweep arc */}
@@ -201,15 +201,15 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
                 d={activeD}
                 fill="none"
                 stroke={strokeColor}
-                strokeOpacity={0.26}
-                strokeWidth={size === 'sm' ? 6 : 7}
+                strokeOpacity={dragging ? 0.42 : 0.28}
+                strokeWidth={size === 'sm' ? 7 : 8.5}
                 strokeLinecap="round"
               />
               <path
                 d={activeD}
                 fill="none"
                 stroke={strokeColor}
-                strokeWidth={size === 'sm' ? 3 : 3.5}
+                strokeWidth={size === 'sm' ? 3.2 : 3.8}
                 strokeLinecap="round"
               />
             </>
@@ -218,36 +218,44 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
           <circle
             cx={cx}
             cy={cy}
-            r={r * 0.74}
+            r={r * 0.75}
             fill={`url(#${knobCapId})`}
-            stroke="var(--border-subtle)"
+            stroke={dragging ? strokeColor : 'var(--border-subtle)'}
+            strokeOpacity={dragging ? 0.8 : 1}
             strokeWidth={1.35}
           />
           <circle
             cx={cx}
             cy={cy}
-            r={r * 0.56}
+            r={r * 0.58}
             fill="none"
             stroke="var(--knob-inner-ring)"
-            strokeWidth={0.75}
+            strokeWidth={0.85}
           />
-          {/* Pointer line */}
+          {/* Precision luminous pointer line */}
           <line
             x1={pointerInner.x}
             y1={pointerInner.y}
             x2={pointerOuter.x}
             y2={pointerOuter.y}
             stroke={strokeColor}
-            strokeWidth={2.2}
+            strokeWidth={2.4}
             strokeLinecap="round"
+          />
+          <circle
+            cx={pointerOuter.x}
+            cy={pointerOuter.y}
+            r={1.15}
+            fill="#FFFFFF"
+            fillOpacity={0.85}
           />
         </svg>
       </div>
-      <div className="mt-1 text-center leading-tight">
-        <div className="font-mono text-[10px] font-medium text-[#F1F3F9] tabular-nums">
+      <div className="mt-1.5 text-center leading-tight">
+        <div className="font-mono text-[10px] font-semibold text-[#F1F3F9] tabular-nums">
           {displayValue}
         </div>
-        <div className="text-[10px] text-[#9299AB] truncate max-w-[74px]">{label}</div>
+        <div className="mt-0.5 text-[10px] font-medium text-[#9299AB] truncate max-w-[74px]">{label}</div>
       </div>
     </div>
   );

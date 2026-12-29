@@ -29,6 +29,7 @@ interface TrackInspectorProps {
   customPresets: CustomTrackFxPreset[];
   onClose: () => void;
   onUpdateTrack: (trackId: string, patch: Partial<Track>) => void;
+  onUpdateClip: (trackId: string, clipId: string, patch: Partial<Clip>) => void;
   onUpdateAudioClip: (trackId: string, clipId: string, patch: Partial<AudioClipData>) => void;
   onOpenFxEditor: (track: Track) => void;
   onOpenVocalStudio: () => void;
@@ -44,6 +45,7 @@ export const TrackInspector: React.FC<TrackInspectorProps> = ({
   customPresets,
   onClose,
   onUpdateTrack,
+  onUpdateClip,
   onUpdateAudioClip,
   onOpenFxEditor,
   onOpenVocalStudio,
@@ -184,20 +186,37 @@ export const TrackInspector: React.FC<TrackInspectorProps> = ({
 
           {/* Track Color Swatches */}
           <div className="space-y-1.5">
-            <span className="text-[10px] font-medium text-[#9299AB]">Track Color</span>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-medium text-[#9299AB]">Track &amp; Voice Color</span>
+              <span className="font-mono text-[9px] uppercase text-[#646D82]">{track.color}</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
               {TRACK_COLORS.map((col) => (
                 <button
                   key={col}
                   type="button"
                   onClick={() => onUpdateTrack(track.id, { color: col })}
                   className={`h-4.5 w-4.5 rounded-full transition-transform ${
-                    track.color === col ? 'ring-2 ring-white scale-110' : 'opacity-75 hover:opacity-100'
+                    track.color.toLowerCase() === col.toLowerCase()
+                      ? 'ring-2 ring-white scale-110'
+                      : 'opacity-80 hover:opacity-100'
                   }`}
                   style={{ backgroundColor: col }}
                   aria-label={`Set track color ${col}`}
                 />
               ))}
+              <label
+                className="relative flex h-4.5 w-4.5 cursor-pointer items-center justify-center rounded-full border border-white/40 bg-[conic-gradient(#EF4444,#F59E0B,#10B981,#3B82F6,#A855F7,#EF4444)] hover:scale-110 transition-transform"
+                title="Pick custom track & voice color"
+              >
+                <input
+                  type="color"
+                  value={track.color}
+                  onChange={(e) => onUpdateTrack(track.id, { color: e.target.value })}
+                  className="sr-only"
+                  aria-label="Pick custom track color"
+                />
+              </label>
             </div>
           </div>
         </section>
@@ -306,6 +325,45 @@ export const TrackInspector: React.FC<TrackInspectorProps> = ({
 
             <div className="text-xs font-semibold text-[#F1F3F9] truncate">
               {selectedClip.name}
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-medium text-[#9299AB]">
+                  {selectedClip.type === 'audio' ? 'Recorded Voice Color' : 'Clip Color'}
+                </span>
+                <span className="font-mono text-[9px] uppercase text-[#646D82]">
+                  {selectedClip.color}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {TRACK_COLORS.map((col) => (
+                  <button
+                    key={col}
+                    type="button"
+                    onClick={() => onUpdateClip(track.id, selectedClip.id, { color: col })}
+                    className={`h-4 w-4 rounded-full transition-transform ${
+                      selectedClip.color.toLowerCase() === col.toLowerCase()
+                        ? 'ring-2 ring-white scale-110'
+                        : 'opacity-80 hover:opacity-100'
+                    }`}
+                    style={{ backgroundColor: col }}
+                    aria-label={`Set clip color ${col}`}
+                  />
+                ))}
+                <label
+                  className="relative flex h-4 w-4 cursor-pointer items-center justify-center rounded-full border border-white/40 bg-[conic-gradient(#EF4444,#F59E0B,#10B981,#3B82F6,#A855F7,#EF4444)] hover:scale-110 transition-transform"
+                  title="Pick custom recorded voice color"
+                >
+                  <input
+                    type="color"
+                    value={selectedClip.color}
+                    onChange={(e) => onUpdateClip(track.id, selectedClip.id, { color: e.target.value })}
+                    className="sr-only"
+                    aria-label="Pick custom clip color"
+                  />
+                </label>
+              </div>
             </div>
 
             <div className="grid grid-cols-3 gap-1.5">

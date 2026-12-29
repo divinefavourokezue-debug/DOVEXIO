@@ -69,12 +69,11 @@ export function createStudioReverbIR(
   const impulse = ctx.createBuffer(2, length, sampleRate);
 
   const preDelayMs =
-    space === 'room' ? 6 : space === 'plate' ? 12 : space === 'hall' ? 28 : 22;
+    space === 'room' ? 6 : space === 'plate' ? 14 : space === 'hall' ? 28 : 22;
   const preDelay = Math.floor((sampleRate * preDelayMs) / 1000);
   const decayPower =
-    space === 'room' ? 3.2 : space === 'plate' ? 2.5 : space === 'hall' ? 2.25 : 2.05;
+    space === 'room' ? 3.2 : space === 'plate' ? 2.45 : space === 'hall' ? 2.15 : 1.95;
 
-  // Deterministic pseudo-random per channel so L/R are strictly decorrelated without harsh phasing
   const seedBase = space === 'plate' ? 101 : space === 'hall' ? 211 : space === 'room' ? 307 : 409;
 
   for (let ch = 0; ch < 2; ch++) {
@@ -89,70 +88,69 @@ export function createStudioReverbIR(
     let lp2 = 0;
     let hpPrev = 0;
 
-    // Discrete early reflection taps for realistic physical space cues
+    // Diffused early reflection taps (spread gently over 2 samples to sound warm & natural)
     const earlyTaps =
       space === 'hall'
-        ? [0.008, 0.019, 0.031, 0.044, 0.059, 0.074]
+        ? [0.008, 0.017, 0.029, 0.043, 0.058, 0.074]
         : space === 'room'
           ? [0.004, 0.009, 0.015, 0.022, 0.029]
           : space === 'shimmer'
-            ? [0.011, 0.026, 0.047, 0.068]
-            : [0.006, 0.013, 0.021, 0.033];
+            ? [0.011, 0.025, 0.045, 0.068]
+            : [0.006, 0.013, 0.022, 0.034];
 
     for (const tapSec of earlyTaps) {
-      const jitter = ch === 0 ? 1.0 : 1.08;
+      const jitter = ch === 0 ? 1.0 : 1.07;
       const idx = preDelay + Math.floor(sampleRate * tapSec * jitter);
-      if (idx > 0 && idx < length) {
-        channelData[idx] += (rand() * 2 - 1) * (space === 'room' ? 0.55 : 0.35);
+      if (idx > 1 && idx + 1 < length) {
+        const g = (rand() * 2 - 1) * (space === 'room' ? 0.42 : 0.28);
+        channelData[idx] += g * 0.65;
+        channelData[idx + 1] += g * 0.35;
       }
     }
 
     for (let i = preDelay; i < length; i++) {
       const t = (i - preDelay) / Math.max(1, length - preDelay);
-      // Smooth attack fade-in over first 8ms (plate) / 22ms (hall) prevents metallic slap
-      const bloomMs = space === 'room' ? 4 : space === 'plate' ? 8 : 22;
+      // Velvet bloom envelope avoids harsh onset slap
+      const bloomMs = space === 'room' ? 5 : space === 'plate' ? 12 : 24;
       const bloom = Math.min(1, (i - preDelay) / Math.max(1, (sampleRate * bloomMs) / 1000));
       const env = Math.pow(1 - t, decayPower) * bloom;
 
-      // Sparse velvet-style impulse noise gives silkier tail than dense white noise
+      // Velvet-noise stochastic impulse density yields ultra-silky tail free of gritty fizz
       const r = rand();
       const white =
         space === 'plate' || space === 'shimmer'
-          ? r < 0.32 ? (rand() * 2 - 1) * 1.35 : 0
-          : rand() * 2 - 1;
+          ? r < 0.26 ? (rand() * 2 - 1) * 1.45 : 0
+          : (rand() + rand() - 1) * 0.9;
 
-      // Frequency-dependent damping: highs fade faster than warm mids
+      // Dual-pole progressive damping so highs roll off smoothly into warm lush decay
       const damp =
-        space === 'shimmer' ? 0.14 + 0.38 * t
-        : space === 'room' ? 0.42 + 0.46 * t
-        : space === 'hall' ? 0.34 + 0.5 * t
-        : 0.24 + 0.52 * t;
+        space === 'shimmer' ? 0.22 + 0.44 * t
+        : space === 'room' ? 0.46 + 0.44 * t
+        : space === 'hall' ? 0.38 + 0.48 * t
+        : 0.32 + 0.52 * t;
 
       lp = lp * damp + white * (1 - damp);
-      lp2 = lp2 * (damp * 0.55) + lp * (1 - damp * 0.55);
+      lp2 = lp2 * (damp * 0.65) + lp * (1 - damp * 0.65);
 
-      // Gentle 1-pole DC/mud blocker inside IR
-      const high = lp2 - hpPrev * 0.96;
+      const high = lp2 - hpPrev * 0.965;
       hpPrev = lp2;
 
       let sample = high * env;
 
-      // Subtle harmonic shimmer modulation for ethereal vocal/pad space
       if (space === 'shimmer') {
-        const mod = 0.72 + 0.28 * Math.sin(2 * Math.PI * (ch === 0 ? 1.1 : 1.37) * t * duration);
-        sample *= mod * 1.12;
+        const mod = 0.76 + 0.24 * Math.sin(2 * Math.PI * (ch === 0 ? 0.9 : 1.23) * t * duration);
+        sample *= mod * 1.1;
       }
 
-      channelData[i] += sample * (space === 'plate' ? 0.85 : space === 'room' ? 0.65 : 0.72);
+      channelData[i] += sample * (space === 'plate' ? 0.85 : space === 'room' ? 0.65 : 0.74);
     }
 
-    // Peak-normalize IR smoothly so switching spaces keeps consistent loudness
     let maxVal = 0.0001;
     for (let i = 0; i < length; i++) {
       const a = Math.abs(channelData[i]);
       if (a > maxVal) maxVal = a;
     }
-    const normGain = 0.68 / maxVal;
+    const normGain = 0.64 / maxVal;
     for (let i = 0; i < length; i++) {
       channelData[i] *= normGain;
     }

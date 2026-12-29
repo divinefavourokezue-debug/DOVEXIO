@@ -16,7 +16,7 @@ export type FxEffectId =
   | 'graphic_eq'
   | 'eq3_m'
   | 'multi_filter'
-  // Dynamics (9)
+  // Dynamics (10)
   | 'compressor'
   | 'fbk_compressor'
   | 'teclab_ba2a'
@@ -24,6 +24,7 @@ export type FxEffectId =
   | 'digi_comp'
   | 'clean_limiter'
   | 'noise_gate'
+  | 'denoiser'
   | 'deesser'
   | 'shaper'
   // Reverb (5)

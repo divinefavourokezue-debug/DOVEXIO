@@ -155,51 +155,52 @@ export const HardwareFader: React.FC<HardwareFaderProps> = ({
       )}
 
       {/* Recessed brushed metal fader track slot */}
-      <div className="pointer-events-none relative h-full w-2 overflow-hidden rounded-full border border-[#303542] bg-[#07090E] shadow-inner">
+      <div className="pointer-events-none relative h-full w-2.5 overflow-hidden rounded-full border border-[#303542] bg-[#06080E] shadow-[inset_0_2px_4px_rgba(0,0,0,0.85)]">
         <div
           className="absolute bottom-0 left-0 right-0 rounded-full transition-[opacity] duration-150"
           style={{
             height: `${Math.round(norm * 100)}%`,
             background:
               accent === 'master'
-                ? 'linear-gradient(to top, #2563EB, #EF4444)'
+                ? 'linear-gradient(to top, #2563EB, #9333EA 58%, #EF4444)'
                 : glowColor,
-            opacity: dragging ? 0.9 : 0.65,
+            opacity: dragging ? 0.96 : 0.72,
+            boxShadow: `0 0 8px ${glowColor}`,
           }}
         />
       </div>
 
       {/* Machined 3D Fader Cap */}
       <div
-        className={`pointer-events-none absolute left-1/2 flex h-6 w-8 -translate-x-1/2 flex-col items-center justify-center rounded-[5px] border shadow-md transition-shadow ${
+        className={`pointer-events-none absolute left-1/2 flex h-6.5 w-8.5 -translate-x-1/2 flex-col items-center justify-center rounded-[6px] border transition-shadow ${
           dragging
-            ? 'border-[#3B82F6] shadow-[#3B82F6]/30'
-            : 'border-[#3E4556]'
+            ? 'border-[#60A5FA] shadow-[0_0_12px_rgba(59,130,246,0.45)]'
+            : 'border-[#485269]'
         }`}
         style={{
           bottom: thumbBottom,
           background:
             accent === 'master'
-              ? 'linear-gradient(180deg, #3B4254 0%, #1F2430 48%, #141822 100%)'
-              : 'linear-gradient(180deg, #353B4B 0%, #1D222D 50%, #12151E 100%)',
+              ? 'linear-gradient(180deg, #434C63 0%, #202636 48%, #121622 100%)'
+              : 'linear-gradient(180deg, #3A4256 0%, #1C2230 50%, #10141E 100%)',
           boxShadow:
-            'inset 0 1px 0 rgba(255,255,255,0.22), inset 0 -1px 0 rgba(0,0,0,0.6), 0 3px 6px rgba(0,0,0,0.55)',
+            'inset 0 1px 0 rgba(255,255,255,0.28), inset 0 -1px 0 rgba(0,0,0,0.65), 0 4px 8px rgba(0,0,0,0.6)',
         }}
       >
-        <span className="h-px w-4 bg-black/45" />
+        <span className="h-px w-4.5 bg-black/50" />
         <span
-          className="my-0.5 h-[2px] w-6 rounded-full"
+          className="my-0.5 h-[2.5px] w-6 rounded-full"
           style={{
             backgroundColor:
               accent === 'master'
-                ? '#F1F3F9'
+                ? '#F8FAFC'
                 : accent === 'red'
-                  ? '#F87171'
+                  ? '#FB7185'
                   : '#60A5FA',
-            boxShadow: `0 0 6px ${glowColor}`,
+            boxShadow: `0 0 8px ${glowColor}`,
           }}
         />
-        <span className="h-px w-4 bg-black/45" />
+        <span className="h-px w-4.5 bg-black/50" />
       </div>
     </div>
   );

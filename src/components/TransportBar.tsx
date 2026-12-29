@@ -187,9 +187,9 @@ export const TransportBar: React.FC<TransportBarProps> = ({
   const shortScaleLabel = SCALE_LABELS[project.scale]?.split(' ')[0] ?? project.scale;
 
   return (
-    <header className="relative z-50 flex shrink-0 flex-col border-b border-[#303542] bg-[#151821]">
+    <header className="relative z-50 flex shrink-0 flex-col bg-[#151821] bg-[radial-gradient(ellipse_48%_140%_at_92%_50%,rgba(239,68,68,0.18),transparent_70%),linear-gradient(180deg,#162F66_0%,#11234C_100%)] shadow-[0_8px_26px_-12px_rgba(4,10,28,0.72)]">
       {/* Row 1: Primary App Bar (clean & uncrowded on every phone, tablet & desktop) */}
-      <div className="flex h-12 items-center justify-between gap-2 px-2 md:px-4">
+      <div className="flex h-12.5 items-center justify-between gap-2 px-2 md:px-4">
         {/* Left: Back, Project Title, Save State, Desktop Undo/Redo */}
         <div className="flex items-center gap-1 min-w-0 flex-1 lg:flex-initial">
           <button
@@ -246,11 +246,11 @@ export const TransportBar: React.FC<TransportBarProps> = ({
 
         {/* Center (Desktop lg+): Calm Simple Transport OR Full Pro Console */}
         <div className="hidden lg:flex items-center gap-2 shrink-0">
-          <div className="flex items-center gap-0.5 rounded-lg border border-[#303542] bg-[#0B0D12] p-0.5">
+          <div className="flex items-center gap-1 rounded-xl border border-[#303542] bg-[#0B0D12] p-0.5 shadow-[inset_0_1px_3px_rgba(0,0,0,0.55)]">
             <button
               type="button"
               onClick={onReturnZero}
-              className="flex h-8 w-8 items-center justify-center rounded-md text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9] transition-colors"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9] transition-colors"
               title="Back to Start (Home)"
               aria-label="Return to start"
             >
@@ -260,7 +260,7 @@ export const TransportBar: React.FC<TransportBarProps> = ({
               <button
                 type="button"
                 onClick={onStop}
-                className="flex h-8 w-8 items-center justify-center rounded-md text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9] transition-colors"
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9] transition-colors"
                 title="Stop"
                 aria-label="Stop playback"
               >
@@ -270,9 +270,9 @@ export const TransportBar: React.FC<TransportBarProps> = ({
             <button
               type="button"
               onClick={onTogglePlay}
-              className={`flex h-8 items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`flex h-8 items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition-all duration-150 whitespace-nowrap active:scale-[0.97] ${
                 isPlaying
-                  ? 'bg-[#3B82F6] text-white'
+                  ? 'bg-[#3B82F6] text-white studio-glow-blue'
                   : 'bg-[#20242F] text-[#F1F3F9] hover:bg-[#3B82F6] hover:text-white'
               }`}
               title="Play / Pause (Space)"
@@ -288,9 +288,9 @@ export const TransportBar: React.FC<TransportBarProps> = ({
             <button
               type="button"
               onClick={onToggleRecord}
-              className={`flex h-8 items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`flex h-8 items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition-all duration-150 whitespace-nowrap active:scale-[0.97] ${
                 isRecording || countInBeat !== null
-                  ? 'bg-[#EF4444] text-white'
+                  ? 'bg-[#EF4444] text-white studio-rec-pulse'
                   : 'text-[#EF4444] hover:bg-[#EF4444]/15'
               }`}
               title="Record microphone onto armed track"
@@ -304,9 +304,9 @@ export const TransportBar: React.FC<TransportBarProps> = ({
             <button
               type="button"
               onClick={onToggleLoop}
-              className={`flex h-8 w-8 items-center justify-center rounded-md transition-colors ${
+              className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
                 project.loopEnabled
-                  ? 'bg-[#3B82F6]/20 text-[#3B82F6]'
+                  ? 'bg-[#3B82F6]/22 text-[#60A5FA]'
                   : 'text-[#646D82] hover:bg-[#20242F] hover:text-[#F1F3F9]'
               }`}
               title="Loop playback"
@@ -831,7 +831,7 @@ export const TransportBar: React.FC<TransportBarProps> = ({
             type="button"
             onClick={onOpenExport}
             aria-label="Export project"
-            className="studio-brand-gradient flex h-9 w-9 sm:w-auto sm:h-8 items-center justify-center gap-1.5 rounded-lg sm:px-3 text-xs font-semibold text-white hover:brightness-110 transition-all whitespace-nowrap shrink-0"
+            className="studio-brand-gradient flex h-9 w-9 sm:w-auto sm:h-8 items-center justify-center gap-1.5 rounded-xl sm:px-3.5 text-xs font-semibold text-white hover:brightness-110 active:scale-[0.97] whitespace-nowrap shrink-0"
           >
             <Download className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Export</span>
@@ -842,14 +842,14 @@ export const TransportBar: React.FC<TransportBarProps> = ({
       {/* Row 2 (Mobile & Tablet <lg): Clean, Balanced Transport + Collapsible Tempo/Key Chip */}
       <div
         ref={tempoRef}
-        className="relative flex lg:hidden h-11 items-center justify-between gap-1.5 min-[380px]:gap-2 border-t border-[#303542]/70 studio-lcd px-2 min-[380px]:px-2.5"
+        className="studio-red-bar relative flex lg:hidden h-11 items-center justify-between gap-1.5 min-[380px]:gap-2 border-t px-2 min-[380px]:px-2.5 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]"
       >
         {/* Left: Crisp evenly spaced transport controls */}
         <div className="flex items-center gap-0.5 min-[380px]:gap-1 shrink-0">
           <button
             type="button"
             onClick={onReturnZero}
-            className="hidden min-[360px]:flex h-8 w-8 items-center justify-center rounded-lg text-[#9299AB] active:bg-[#20242F]"
+            className="hidden min-[360px]:flex h-8 w-8 items-center justify-center rounded-lg text-white/85 active:bg-black/25"
             aria-label="Return to bar 1"
           >
             <SkipBack className="h-3.5 w-3.5" />
@@ -857,7 +857,7 @@ export const TransportBar: React.FC<TransportBarProps> = ({
           <button
             type="button"
             onClick={onStop}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-[#9299AB] active:bg-[#20242F]"
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-white/85 active:bg-black/25"
             aria-label="Stop playback"
           >
             <Square className="h-3.5 w-3.5" />
@@ -866,7 +866,7 @@ export const TransportBar: React.FC<TransportBarProps> = ({
             type="button"
             onClick={onTogglePlay}
             className={`flex h-8 w-9 items-center justify-center rounded-lg transition-colors ${
-              isPlaying ? 'bg-[#3B82F6] text-white' : 'bg-[#20242F] text-[#F1F3F9]'
+              isPlaying ? 'bg-white text-[#7F1D1D]' : 'bg-black/30 text-white border border-white/20'
             }`}
             aria-label={isPlaying ? 'Pause' : 'Play'}
           >
@@ -881,8 +881,8 @@ export const TransportBar: React.FC<TransportBarProps> = ({
             onClick={onToggleRecord}
             className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
               isRecording || countInBeat !== null
-                ? 'bg-[#EF4444] text-white'
-                : 'text-[#EF4444] active:bg-[#EF4444]/15'
+                ? 'bg-white text-[#DC2626] shadow-[0_0_12px_rgba(255,255,255,0.6)]'
+                : 'bg-black/25 text-[#FECACA] border border-white/20 active:bg-black/40'
             }`}
             aria-label={isRecording ? 'Stop recording' : 'Start recording'}
           >
@@ -892,7 +892,7 @@ export const TransportBar: React.FC<TransportBarProps> = ({
             type="button"
             onClick={onToggleLoop}
             className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
-              project.loopEnabled ? 'bg-[#3B82F6]/20 text-[#3B82F6]' : 'text-[#646D82]'
+              project.loopEnabled ? 'bg-black/35 text-white border border-white/30' : 'text-white/75'
             }`}
             aria-label="Toggle loop"
           >
@@ -909,22 +909,22 @@ export const TransportBar: React.FC<TransportBarProps> = ({
           }}
           className={`flex h-8 items-center gap-1.5 rounded-lg border px-2 min-[380px]:px-2.5 text-right transition-colors min-w-0 ${
             mobileTempoOpen
-              ? 'border-[#3B82F6] bg-[#3B82F6]/15'
-              : 'border-[#303542]/80 bg-[#0B0D12]/60'
+              ? 'border-white/60 bg-black/40'
+              : 'border-white/25 bg-black/30'
           }`}
           aria-expanded={mobileTempoOpen}
           aria-label="Edit tempo, time signature, and key"
         >
           <div className="flex flex-col leading-none font-mono tabular-nums min-w-0" style={{ fontStyle: 'normal' }}>
-            <span className="text-[11px] font-semibold text-[#F1F3F9] whitespace-nowrap">
+            <span className="text-[11px] font-semibold text-white whitespace-nowrap">
               {countInBeat !== null ? `IN ${countInBeat}` : formatTimecode(timeSeconds).slice(0, 8)}
             </span>
-            <span className="text-[9px] text-[#60A5FA] mt-0.5 truncate max-w-[112px]">
+            <span className="text-[9px] text-[#FECACA] mt-0.5 truncate max-w-[112px]">
               {project.bpm} BPM · {project.rootKey} {shortScaleLabel}
             </span>
           </div>
           <ChevronDown
-            className={`h-3 w-3 text-[#9299AB] shrink-0 transition-transform duration-150 ${
+            className={`h-3 w-3 text-white/80 shrink-0 transition-transform duration-150 ${
               mobileTempoOpen ? 'rotate-180' : ''
             }`}
           />
@@ -1025,6 +1025,8 @@ export const TransportBar: React.FC<TransportBarProps> = ({
           </div>
         )}
       </div>
+      {/* Signature Blue-to-Red bottom trim hairline */}
+      <div aria-hidden="true" className="h-[1.5px] w-full shrink-0 studio-trim-line opacity-80" />
     </header>
   );
 };

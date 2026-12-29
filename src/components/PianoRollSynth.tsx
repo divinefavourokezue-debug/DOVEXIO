@@ -194,9 +194,9 @@ export const PianoRollSynth: React.FC<PianoRollSynthProps> = ({
   const selectedNote = notes.find((n) => n.id === selectedNoteId) ?? null;
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[#0B0D12] studio-grid-bg">
+    <div className="flex h-full min-h-0 flex-col studio-blue-stage">
       {/* Synth & Piano Roll Toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#303542] bg-[#151821] px-3 py-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#3B82F6]/30 bg-[#151821]/92 backdrop-blur-md px-3 py-2 shadow-[0_4px_16px_-8px_rgba(239,68,68,0.28)]">
         <div className="flex items-center gap-2 flex-wrap">
           <span className="font-display text-xs font-semibold text-[#F1F3F9]">
             {synthTrack.name}

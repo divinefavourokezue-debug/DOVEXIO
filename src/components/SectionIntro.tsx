@@ -40,11 +40,11 @@ const SECTION_META: Record<StudioNavSection, SectionMeta> = {
     title: 'Studio Home',
     subtitle: 'Command center for your sessions, takes, and mixes.',
     readout: 'Session Console · Ready',
-    accentA: 'rgba(168, 85, 247,',
+    accentA: 'rgba(239, 68, 68,',
     accentB: 'rgba(34, 211, 238,',
-    glowLeft: 'bg-[#A855F7]/22',
-    glowRight: 'bg-[#22D3EE]/18',
-    dotColor: '#A855F7',
+    glowLeft: 'bg-[#EF4444]/38',
+    glowRight: 'bg-[#22D3EE]/22',
+    dotColor: '#EF4444',
     Icon: Home,
   },
   projects: {
@@ -52,11 +52,11 @@ const SECTION_META: Record<StudioNavSection, SectionMeta> = {
     title: 'My Projects',
     subtitle: 'Every saved take, draft, and master ready to reopen.',
     readout: 'Local Archive · Synced',
-    accentA: 'rgba(59, 130, 246,',
-    accentB: 'rgba(168, 85, 247,',
-    glowLeft: 'bg-[#3B82F6]/22',
-    glowRight: 'bg-[#A855F7]/18',
-    dotColor: '#3B82F6',
+    accentA: 'rgba(239, 68, 68,',
+    accentB: 'rgba(59, 130, 246,',
+    glowLeft: 'bg-[#EF4444]/38',
+    glowRight: 'bg-[#3B82F6]/22',
+    dotColor: '#EF4444',
     Icon: FolderOpen,
   },
   studio: {
@@ -64,10 +64,10 @@ const SECTION_META: Record<StudioNavSection, SectionMeta> = {
     title: 'Multitrack Studio',
     subtitle: 'Layer vocals, beats, and keys along a precision timeline.',
     readout: 'Multitrack Engine · 48 kHz',
-    accentA: 'rgba(168, 85, 247,',
+    accentA: 'rgba(239, 68, 68,',
     accentB: 'rgba(34, 211, 238,',
-    glowLeft: 'bg-[#A855F7]/24',
-    glowRight: 'bg-[#22D3EE]/20',
+    glowLeft: 'bg-[#EF4444]/40',
+    glowRight: 'bg-[#22D3EE]/22',
     dotColor: '#EF4444',
     Icon: Layers,
   },
@@ -76,11 +76,11 @@ const SECTION_META: Record<StudioNavSection, SectionMeta> = {
     title: 'Sound Library',
     subtitle: 'Curated loops and textures shaped for your key and tempo.',
     readout: 'Loop Browser · 24-Bit',
-    accentA: 'rgba(34, 211, 238,',
-    accentB: 'rgba(168, 85, 247,',
-    glowLeft: 'bg-[#22D3EE]/22',
-    glowRight: 'bg-[#A855F7]/18',
-    dotColor: '#22D3EE',
+    accentA: 'rgba(239, 68, 68,',
+    accentB: 'rgba(34, 211, 238,',
+    glowLeft: 'bg-[#EF4444]/38',
+    glowRight: 'bg-[#22D3EE]/22',
+    dotColor: '#EF4444',
     Icon: Disc3,
   },
   vocal: {
@@ -90,8 +90,8 @@ const SECTION_META: Record<StudioNavSection, SectionMeta> = {
     readout: 'Vocal Input · 48 kHz',
     accentA: 'rgba(239, 68, 68,',
     accentB: 'rgba(168, 85, 247,',
-    glowLeft: 'bg-[#EF4444]/22',
-    glowRight: 'bg-[#A855F7]/20',
+    glowLeft: 'bg-[#EF4444]/42',
+    glowRight: 'bg-[#A855F7]/22',
     dotColor: '#EF4444',
     Icon: Mic2,
   },
@@ -102,8 +102,8 @@ const SECTION_META: Record<StudioNavSection, SectionMeta> = {
     readout: 'Step Sequencer · Locked',
     accentA: 'rgba(239, 68, 68,',
     accentB: 'rgba(59, 130, 246,',
-    glowLeft: 'bg-[#EF4444]/22',
-    glowRight: 'bg-[#3B82F6]/20',
+    glowLeft: 'bg-[#EF4444]/42',
+    glowRight: 'bg-[#3B82F6]/22',
     dotColor: '#EF4444',
     Icon: Drum,
   },
@@ -112,11 +112,11 @@ const SECTION_META: Record<StudioNavSection, SectionMeta> = {
     title: 'Instruments',
     subtitle: 'Play expressive chords, keys, and analog lead lines.',
     readout: 'Poly Synth · MIDI Live',
-    accentA: 'rgba(59, 130, 246,',
+    accentA: 'rgba(239, 68, 68,',
     accentB: 'rgba(34, 211, 238,',
-    glowLeft: 'bg-[#3B82F6]/22',
-    glowRight: 'bg-[#22D3EE]/20',
-    dotColor: '#3B82F6',
+    glowLeft: 'bg-[#EF4444]/38',
+    glowRight: 'bg-[#22D3EE]/22',
+    dotColor: '#EF4444',
     Icon: Keyboard,
   },
   mixer: {
@@ -124,11 +124,11 @@ const SECTION_META: Record<StudioNavSection, SectionMeta> = {
     title: 'Mixer Console',
     subtitle: 'Balance levels, carve space, and sculpt stereo depth.',
     readout: 'Summing Bus · Floating',
-    accentA: 'rgba(59, 130, 246,',
-    accentB: 'rgba(168, 85, 247,',
-    glowLeft: 'bg-[#3B82F6]/22',
-    glowRight: 'bg-[#A855F7]/20',
-    dotColor: '#3B82F6',
+    accentA: 'rgba(239, 68, 68,',
+    accentB: 'rgba(59, 130, 246,',
+    glowLeft: 'bg-[#EF4444]/38',
+    glowRight: 'bg-[#3B82F6]/22',
+    dotColor: '#EF4444',
     Icon: Sliders,
   },
   mastering: {
@@ -136,11 +136,11 @@ const SECTION_META: Record<StudioNavSection, SectionMeta> = {
     title: 'Mastering Suite',
     subtitle: 'Polish loudness, clarity, and punch for every speaker.',
     readout: 'Loudness Meter · -14 LUFS',
-    accentA: 'rgba(168, 85, 247,',
+    accentA: 'rgba(239, 68, 68,',
     accentB: 'rgba(34, 211, 238,',
-    glowLeft: 'bg-[#A855F7]/24',
-    glowRight: 'bg-[#22D3EE]/20',
-    dotColor: '#22D3EE',
+    glowLeft: 'bg-[#EF4444]/40',
+    glowRight: 'bg-[#22D3EE]/22',
+    dotColor: '#EF4444',
     Icon: Activity,
   },
   exports: {
@@ -148,11 +148,11 @@ const SECTION_META: Record<StudioNavSection, SectionMeta> = {
     title: 'Exports & Backup',
     subtitle: 'Render crisp masters and safeguard complete sessions.',
     readout: 'WAV Render · 24-Bit',
-    accentA: 'rgba(34, 211, 238,',
-    accentB: 'rgba(59, 130, 246,',
-    glowLeft: 'bg-[#22D3EE]/22',
-    glowRight: 'bg-[#3B82F6]/20',
-    dotColor: '#22D3EE',
+    accentA: 'rgba(239, 68, 68,',
+    accentB: 'rgba(34, 211, 238,',
+    glowLeft: 'bg-[#EF4444]/38',
+    glowRight: 'bg-[#22D3EE]/22',
+    dotColor: '#EF4444',
     Icon: Download,
   },
   settings: {
@@ -160,11 +160,11 @@ const SECTION_META: Record<StudioNavSection, SectionMeta> = {
     title: 'Studio Settings',
     subtitle: 'Tune audio devices, appearance, and workspace feel.',
     readout: 'Hardware Config · Active',
-    accentA: 'rgba(148, 163, 184,',
+    accentA: 'rgba(239, 68, 68,',
     accentB: 'rgba(59, 130, 246,',
-    glowLeft: 'bg-[#64748B]/20',
-    glowRight: 'bg-[#3B82F6]/18',
-    dotColor: '#94A3B8',
+    glowLeft: 'bg-[#EF4444]/36',
+    glowRight: 'bg-[#3B82F6]/22',
+    dotColor: '#EF4444',
     Icon: Settings,
   },
 };
@@ -331,17 +331,18 @@ export const SectionIntro: React.FC<SectionIntroProps> = ({ section, onComplete 
             if (age < 0 || age > 2.4) return;
             const p = age / 2.4;
             const radius = 26 + easeOutQuint(p) * maxR * (idx === 2 ? 1.1 : 0.88);
-            const alpha = (1 - p) * 0.18 * fadeOut;
+            const alpha = (1 - p) * 0.28 * fadeOut;
 
             ctx.save();
             ctx.beginPath();
             ctx.ellipse(cx, cy, radius * 1.24, radius * 0.66, 0, 0, Math.PI * 2);
             const rg = ctx.createLinearGradient(cx - radius, cy, cx + radius, cy);
             rg.addColorStop(0, `${meta.accentA} ${alpha.toFixed(4)})`);
-            rg.addColorStop(0.5, `rgba(241, 245, 249, ${(alpha * 0.85).toFixed(4)})`);
+            rg.addColorStop(0.38, `rgba(248, 113, 113, ${(alpha * 0.94).toFixed(4)})`);
+            rg.addColorStop(0.6, `rgba(241, 245, 249, ${(alpha * 0.85).toFixed(4)})`);
             rg.addColorStop(1, `${meta.accentB} ${alpha.toFixed(4)})`);
             ctx.strokeStyle = rg;
-            ctx.lineWidth = idx === 0 ? 1.15 : 0.8;
+            ctx.lineWidth = idx === 0 ? 1.65 : 1.15;
             ctx.stroke();
             ctx.restore();
           });
@@ -354,23 +355,24 @@ export const SectionIntro: React.FC<SectionIntroProps> = ({ section, onComplete 
           const halfSpan = w * 0.46 * lineIn;
           const hg = ctx.createLinearGradient(cx - halfSpan, cy, cx + halfSpan, cy);
           hg.addColorStop(0, `${meta.accentA} 0)`);
-          hg.addColorStop(0.2, `${meta.accentA} ${(0.45 * linePower).toFixed(4)})`);
-          hg.addColorStop(0.5, `rgba(248, 250, 252, ${(0.1 * linePower).toFixed(4)})`);
-          hg.addColorStop(0.8, `${meta.accentB} ${(0.45 * linePower).toFixed(4)})`);
+          hg.addColorStop(0.18, `${meta.accentA} ${(0.84 * linePower).toFixed(4)})`);
+          hg.addColorStop(0.38, `rgba(248, 113, 113, ${(0.72 * linePower).toFixed(4)})`);
+          hg.addColorStop(0.52, `rgba(248, 250, 252, ${(0.28 * linePower).toFixed(4)})`);
+          hg.addColorStop(0.82, `${meta.accentB} ${(0.58 * linePower).toFixed(4)})`);
           hg.addColorStop(1, `${meta.accentB} 0)`);
           ctx.beginPath();
           ctx.moveTo(cx - halfSpan, cy);
           ctx.lineTo(cx + halfSpan, cy);
           ctx.strokeStyle = hg;
-          ctx.lineWidth = 0.9;
+          ctx.lineWidth = 1.35;
           ctx.stroke();
 
           if (!prefersReduced) {
             const waves = [
-              { amp: 18, freq: 0.015, speed: 1.9, alpha: 0.24, width: 1.1 },
-              { amp: 11, freq: 0.025, speed: -1.35, alpha: 0.14, width: 0.8 },
+              { amp: 18, freq: 0.015, speed: 1.9, alpha: 0.44, width: 1.65 },
+              { amp: 11, freq: 0.025, speed: -1.35, alpha: 0.28, width: 1.15 },
             ];
-            waves.forEach((wc) => {
+            waves.forEach((wc, wIdx) => {
               ctx.beginPath();
               const steps = 92;
               for (let i = 0; i <= steps; i++) {
@@ -391,9 +393,10 @@ export const SectionIntro: React.FC<SectionIntroProps> = ({ section, onComplete 
               }
               const wg = ctx.createLinearGradient(cx - halfSpan, cy, cx + halfSpan, cy);
               wg.addColorStop(0, `${meta.accentA} 0)`);
-              wg.addColorStop(0.24, `${meta.accentA} ${(wc.alpha * linePower).toFixed(4)})`);
-              wg.addColorStop(0.5, `rgba(226, 232, 240, ${(wc.alpha * 0.35 * linePower).toFixed(4)})`);
-              wg.addColorStop(0.76, `${meta.accentB} ${(wc.alpha * linePower).toFixed(4)})`);
+              wg.addColorStop(0.2, `${meta.accentA} ${((wIdx === 1 ? wc.alpha * 1.15 : wc.alpha) * linePower).toFixed(4)})`);
+              wg.addColorStop(0.4, `rgba(248, 113, 113, ${(wc.alpha * 0.92 * linePower).toFixed(4)})`);
+              wg.addColorStop(0.52, `rgba(226, 232, 240, ${(wc.alpha * 0.4 * linePower).toFixed(4)})`);
+              wg.addColorStop(0.78, `${meta.accentB} ${(wc.alpha * linePower).toFixed(4)})`);
               wg.addColorStop(1, `${meta.accentB} 0)`);
               ctx.strokeStyle = wg;
               ctx.lineWidth = wc.width;
@@ -415,26 +418,29 @@ export const SectionIntro: React.FC<SectionIntroProps> = ({ section, onComplete 
 
           const baseGrad = ctx.createLinearGradient(startX, baseY, startX + stripW, baseY);
           baseGrad.addColorStop(0, `${meta.accentA} 0)`);
-          baseGrad.addColorStop(0.18, `${meta.accentA} ${(0.34 * eqAlpha).toFixed(4)})`);
-          baseGrad.addColorStop(0.5, `rgba(248, 250, 252, ${(0.36 * eqAlpha).toFixed(4)})`);
-          baseGrad.addColorStop(0.82, `${meta.accentB} ${(0.34 * eqAlpha).toFixed(4)})`);
+          baseGrad.addColorStop(0.16, `${meta.accentA} ${(0.68 * eqAlpha).toFixed(4)})`);
+          baseGrad.addColorStop(0.38, `rgba(248, 113, 113, ${(0.56 * eqAlpha).toFixed(4)})`);
+          baseGrad.addColorStop(0.54, `rgba(248, 250, 252, ${(0.46 * eqAlpha).toFixed(4)})`);
+          baseGrad.addColorStop(0.84, `${meta.accentB} ${(0.44 * eqAlpha).toFixed(4)})`);
           baseGrad.addColorStop(1, `${meta.accentB} 0)`);
           ctx.beginPath();
           ctx.moveTo(startX, baseY);
           ctx.lineTo(startX + stripW, baseY);
           ctx.strokeStyle = baseGrad;
-          ctx.lineWidth = 0.75;
+          ctx.lineWidth = 1.1;
           ctx.stroke();
 
           const barGrad = ctx.createLinearGradient(startX, baseY, startX + stripW, baseY);
-          barGrad.addColorStop(0, `${meta.accentA} ${(0.78 * eqAlpha).toFixed(4)})`);
-          barGrad.addColorStop(0.5, `rgba(248, 250, 252, ${(0.9 * eqAlpha).toFixed(4)})`);
-          barGrad.addColorStop(1, `${meta.accentB} ${(0.78 * eqAlpha).toFixed(4)})`);
+          barGrad.addColorStop(0, `rgba(220, 38, 38, ${(0.95 * eqAlpha).toFixed(4)})`);
+          barGrad.addColorStop(0.4, `rgba(239, 68, 68, ${(0.95 * eqAlpha).toFixed(4)})`);
+          barGrad.addColorStop(0.54, `rgba(248, 250, 252, ${(0.92 * eqAlpha).toFixed(4)})`);
+          barGrad.addColorStop(1, `${meta.accentB} ${(0.84 * eqAlpha).toFixed(4)})`);
 
           const refGrad = ctx.createLinearGradient(startX, baseY, startX + stripW, baseY);
-          refGrad.addColorStop(0, `${meta.accentA} ${(0.16 * eqAlpha).toFixed(4)})`);
-          refGrad.addColorStop(0.5, `rgba(248, 250, 252, ${(0.16 * eqAlpha).toFixed(4)})`);
-          refGrad.addColorStop(1, `${meta.accentB} ${(0.16 * eqAlpha).toFixed(4)})`);
+          refGrad.addColorStop(0, `rgba(220, 38, 38, ${(0.3 * eqAlpha).toFixed(4)})`);
+          refGrad.addColorStop(0.4, `rgba(239, 68, 68, ${(0.28 * eqAlpha).toFixed(4)})`);
+          refGrad.addColorStop(0.54, `rgba(248, 250, 252, ${(0.2 * eqAlpha).toFixed(4)})`);
+          refGrad.addColorStop(1, `${meta.accentB} ${(0.2 * eqAlpha).toFixed(4)})`);
 
           const pulse = 0.64 + 0.22 * Math.sin(sec * 3.1) + 0.14 * Math.cos(sec * 5.8 + 0.6);
           const energy =
@@ -474,8 +480,13 @@ export const SectionIntro: React.FC<SectionIntroProps> = ({ section, onComplete 
 
             if (!prefersReduced && peakHold[i] > 0.08) {
               const py = baseY - peakHold[i] * maxBarH - 3.5;
-              ctx.fillStyle = `rgba(248, 250, 252, ${(0.82 * eqAlpha).toFixed(4)})`;
-              ctx.fillRect(x, py, barW, 1.4);
+              ctx.fillStyle =
+                u < 0.48
+                  ? `rgba(239, 68, 68, ${(0.95 * eqAlpha).toFixed(4)})`
+                  : u > 0.56
+                    ? `rgba(103, 232, 249, ${(0.88 * eqAlpha).toFixed(4)})`
+                    : `rgba(255, 255, 255, ${(0.92 * eqAlpha).toFixed(4)})`;
+              ctx.fillRect(x, py, barW, 1.8);
             }
           }
 
@@ -521,13 +532,13 @@ export const SectionIntro: React.FC<SectionIntroProps> = ({ section, onComplete 
       style={{ opacity: 0 }}
       className="fixed inset-0 z-[95] flex flex-col items-center justify-center overflow-hidden bg-[#020205] text-[#F8FAFC] select-none"
     >
-      {/* Subtle Filmic Grain & Deep Chamber Vignette */}
+      {/* Subtle Filmic Grain & Deep Chamber Vignette with bold red glow */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0"
         style={{
           background:
-            'radial-gradient(ellipse 72% 64% at 50% 46%, rgba(28, 18, 56, 0.24) 0%, rgba(4, 6, 14, 0.68) 58%, #020205 100%)',
+            'radial-gradient(ellipse 62% 52% at 24% 46%, rgba(239, 68, 68, 0.34), transparent 70%), radial-gradient(ellipse 52% 44% at 84% 78%, rgba(220, 38, 38, 0.28), transparent 70%), radial-gradient(ellipse 72% 64% at 50% 46%, rgba(30, 14, 38, 0.3) 0%, rgba(4, 6, 14, 0.68) 58%, #020205 100%)',
         }}
       />
       <div aria-hidden="true" className="pointer-events-none absolute inset-0 splash-film-grain" />
@@ -539,7 +550,7 @@ export const SectionIntro: React.FC<SectionIntroProps> = ({ section, onComplete 
         className="pointer-events-none absolute inset-0 block h-full w-full"
       />
 
-      {/* Ambient Dual-Tone Halo */}
+      {/* Bold Crimson Red → Blue/Cyan Atmospheric Halo */}
       <div
         ref={haloRef}
         aria-hidden="true"
@@ -547,23 +558,24 @@ export const SectionIntro: React.FC<SectionIntroProps> = ({ section, onComplete 
         className="pointer-events-none absolute inset-0 flex items-center justify-center"
       >
         <div
-          className={`splash-ambient-breath absolute -ml-24 sm:-ml-36 h-[220px] w-[260px] sm:h-[300px] sm:w-[360px] rounded-full blur-[90px] ${meta.glowLeft}`}
+          className={`splash-ambient-breath absolute -ml-24 sm:-ml-36 h-[240px] w-[280px] sm:h-[320px] sm:w-[380px] rounded-full blur-[90px] ${meta.glowLeft}`}
         />
+        <div className="splash-ambient-breath absolute mt-10 h-[200px] w-[240px] sm:h-[260px] sm:w-[320px] rounded-full bg-[#DC2626]/32 blur-[80px]" />
         <div
           className={`splash-ambient-breath absolute ml-24 sm:ml-36 h-[200px] w-[240px] sm:h-[280px] sm:w-[340px] rounded-full blur-[90px] ${meta.glowRight}`}
         />
       </div>
 
       {/* Top Subtle Brand Mark */}
-      <div className="pointer-events-none fixed top-9 sm:top-12 left-0 right-0 flex items-center justify-center gap-4 px-6 opacity-70">
-        <span className="h-px w-8 sm:w-12 bg-gradient-to-r from-transparent to-[#A855F7]/55" />
+      <div className="pointer-events-none fixed top-9 sm:top-12 left-0 right-0 flex items-center justify-center gap-4 px-6 opacity-85">
+        <span className="h-[1.5px] w-10 sm:w-14 bg-gradient-to-r from-transparent via-[#EF4444] to-[#F87171]" />
         <span
-          className="font-mono text-[10px] font-medium uppercase tracking-[0.42em] text-[#CBD5E1]/80"
+          className="font-mono text-[10px] font-medium uppercase tracking-[0.42em] text-[#CBD5E1]/90"
           style={{ fontStyle: 'normal' }}
         >
           DOVEXIO
         </span>
-        <span className="h-px w-8 sm:w-12 bg-gradient-to-l from-transparent to-[#22D3EE]/55" />
+        <span className="h-[1.5px] w-10 sm:w-14 bg-gradient-to-l from-transparent via-[#EF4444] to-[#22D3EE]" />
       </div>
 
       {/* Center Section Reveal */}
@@ -575,18 +587,18 @@ export const SectionIntro: React.FC<SectionIntroProps> = ({ section, onComplete 
         <div
           ref={iconRingRef}
           style={{ opacity: 0 }}
-          className="mb-6 flex h-16 w-16 sm:h-18 sm:w-18 items-center justify-center rounded-full border border-white/15 bg-white/[0.03] shadow-[0_0_40px_rgba(168,85,247,0.22)] backdrop-blur-sm"
+          className="mb-6 flex h-16 w-16 sm:h-18 sm:w-18 items-center justify-center rounded-full border-2 border-[#EF4444]/70 bg-[#EF4444]/14 shadow-[0_0_44px_rgba(239,68,68,0.55),0_0_52px_rgba(59,130,246,0.28)] backdrop-blur-sm"
         >
-          <Icon className="h-7 w-7 sm:h-8 sm:w-8 text-[#F8FAFC]/92" strokeWidth={1.35} />
+          <Icon className="h-7 w-7 sm:h-8 sm:w-8 text-[#F8FAFC]" strokeWidth={1.5} />
         </div>
 
         <div className="mb-2.5 flex items-center gap-2.5">
           <span
-            className="h-1.5 w-1.5 rounded-full"
-            style={{ backgroundColor: meta.dotColor, boxShadow: `0 0 10px ${meta.dotColor}` }}
+            className="h-2 w-2 rounded-full"
+            style={{ backgroundColor: meta.dotColor, boxShadow: `0 0 12px ${meta.dotColor}` }}
           />
           <span
-            className="font-mono text-[10px] font-medium uppercase tracking-[0.36em] text-[#CBD5E1]/80"
+            className="font-mono text-[10px] font-medium uppercase tracking-[0.36em] text-[#CBD5E1]/85"
             style={{ fontStyle: 'normal' }}
           >
             {meta.eyebrow}
@@ -600,7 +612,7 @@ export const SectionIntro: React.FC<SectionIntroProps> = ({ section, onComplete 
         <div
           ref={ruleRef}
           style={{ transform: 'scaleX(0)', opacity: 0 }}
-          className="my-4 h-px w-20 sm:w-28 origin-center bg-gradient-to-r from-transparent via-white/50 to-transparent"
+          className="my-4 h-[2px] w-28 sm:w-36 origin-center bg-gradient-to-r from-[#EF4444] via-[#F87171] to-[#22D3EE] shadow-[0_0_12px_rgba(239,68,68,0.65)]"
         />
 
         <p className="max-w-md font-display text-sm sm:text-base font-bold italic tracking-[0.03em] text-[#CBD5E1]/82">
@@ -663,12 +675,12 @@ export const SectionIntro: React.FC<SectionIntroProps> = ({ section, onComplete 
         </button>
       </div>
 
-      {/* Razor-Thin 1px Edge-to-Edge Progress Rail */}
-      <div aria-hidden="true" className="fixed inset-x-0 bottom-0 h-[1.5px] bg-white/[0.06]">
+      {/* Razor-Thin 2px Edge-to-Edge Progress Rail */}
+      <div aria-hidden="true" className="fixed inset-x-0 bottom-0 h-[2px] bg-white/[0.08]">
         <div
           ref={progressBarRef}
           style={{ transform: 'scaleX(0)' }}
-          className="h-full w-full origin-left bg-gradient-to-r from-[#A855F7] via-[#F8FAFC] to-[#22D3EE]"
+          className="h-full w-full origin-left bg-gradient-to-r from-[#DC2626] via-[#EF4444] to-[#22D3EE] shadow-[0_0_10px_rgba(239,68,68,0.7)]"
         />
       </div>
     </div>

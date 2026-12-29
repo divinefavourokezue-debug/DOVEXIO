@@ -17,7 +17,7 @@ export const StemlineLogo: React.FC<StemlineLogoProps> = ({ size = 'md', classNa
 
   return (
     <div
-      className={`relative flex shrink-0 items-center justify-center overflow-hidden border border-[#303542] bg-[#0B0D12] p-0.5 shadow-md ${SIZE_CLASSES[size]} ${className}`}
+      className={`relative flex shrink-0 items-center justify-center overflow-hidden border border-[#3E475C]/80 bg-gradient-to-b from-[#171C2A] to-[#080A10] p-0.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_4px_14px_rgba(37,99,235,0.22)] ${SIZE_CLASSES[size]} ${className}`}
     >
       {imgError ? (
         <div className="flex h-full w-full items-center justify-center rounded-lg bg-gradient-to-br from-[#EF4444] to-[#2563EB] text-white">

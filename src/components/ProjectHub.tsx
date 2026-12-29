@@ -30,13 +30,11 @@ import { PROJECT_TEMPLATES, TemplateId } from '../lib/projectTemplates';
 import { audioEngine } from '../lib/audioEngine';
 import { rootKeyToSemitone } from '../lib/musicTheory';
 import { PWAInstallButton } from './PWAInstallButton';
-import { StemlineLogo } from './StemlineLogo';
 import beatsTemplateImg from '../assets/images/studio_template_beats.webp';
 import vocalTemplateImg from '../assets/images/studio_template_vocal.webp';
 import masteringTemplateImg from '../assets/images/studio_template_mastering.webp';
 
 const HOME_WALLPAPER_IMG = '/assets/home-wallpaper.webp';
-const SECTION_STUDIO_IMG = '/assets/section-studio.webp';
 const heroStudioImg = '/assets/hero-studio.webp';
 
 const TEMPLATE_COVER_IMAGES: Record<string, string> = {
@@ -105,43 +103,49 @@ interface HomePadItem {
 
 const PAD_3D_STYLES: Record<
   PadColorKey,
-  { idle: string; active: string; glowBar: string; led: string }
+  { idle: string; active: string; glowBar: string; led: string; sub: string }
 > = {
   crimson: {
-    idle: 'bg-gradient-to-b from-[#FB7185] via-[#EF4444] to-[#B91C1C] border border-[#FCA5A5]/60 border-b-[#7F1D1D] shadow-[inset_0_2px_0_rgba(255,255,255,0.38),inset_0_-2px_0_rgba(0,0,0,0.22),0_5px_0_#7F1D1D,0_10px_18px_rgba(239,68,68,0.34)] hover:-translate-y-0.5 hover:brightness-110 hover:shadow-[inset_0_2px_0_rgba(255,255,255,0.45),inset_0_-2px_0_rgba(0,0,0,0.2),0_7px_0_#7F1D1D,0_14px_24px_rgba(239,68,68,0.46)] active:translate-y-[4px] active:shadow-[inset_0_2px_4px_rgba(0,0,0,0.28),0_1px_0_#7F1D1D,0_3px_8px_rgba(239,68,68,0.5)]',
-    active: 'bg-gradient-to-b from-[#FFE4E6] via-[#FB7185] to-[#EF4444] border border-white/90 translate-y-[4px] shadow-[inset_0_2px_4px_rgba(255,255,255,0.6),0_1px_0_#991B1B,0_0_24px_rgba(239,68,68,0.85)]',
-    glowBar: 'bg-[#FECACA]/90',
-    led: 'bg-[#FEE2E2] shadow-[0_0_8px_rgba(255,255,255,0.9)]',
+    idle: 'bg-gradient-to-b from-[#231B24] via-[#17131C] to-[#0E0D15] border border-[#EF4444]/40 border-b-[#7F1D1D] shadow-[inset_0_1px_0_rgba(248,113,113,0.22),inset_0_-2px_6px_rgba(0,0,0,0.45),0_4px_0_#140D15,0_8px_18px_-4px_rgba(239,68,68,0.22)] hover:-translate-y-0.5 hover:border-[#F87171]/80 hover:shadow-[inset_0_1px_0_rgba(252,165,165,0.35),0_6px_0_#140D15,0_12px_24px_-4px_rgba(239,68,68,0.38)] active:translate-y-[3px]',
+    active: 'bg-gradient-to-b from-[#FB7185] via-[#EF4444] to-[#B91C1C] border border-white/85 translate-y-[3px] shadow-[inset_0_2px_6px_rgba(255,255,255,0.45),0_1px_0_#7F1D1D,0_0_28px_rgba(239,68,68,0.85)]',
+    glowBar: 'bg-[#EF4444] shadow-[0_0_10px_rgba(239,68,68,0.8)]',
+    led: 'bg-[#FB7185] shadow-[0_0_8px_rgba(244,63,94,0.9)]',
+    sub: 'text-[#FDA4AF]',
   },
   amber: {
-    idle: 'bg-gradient-to-b from-[#FCD34D] via-[#F59E0B] to-[#B45309] border border-[#FDE68A]/65 border-b-[#78350F] shadow-[inset_0_2px_0_rgba(255,255,255,0.42),inset_0_-2px_0_rgba(0,0,0,0.22),0_5px_0_#78350F,0_10px_18px_rgba(245,158,11,0.34)] hover:-translate-y-0.5 hover:brightness-110 hover:shadow-[inset_0_2px_0_rgba(255,255,255,0.5),inset_0_-2px_0_rgba(0,0,0,0.2),0_7px_0_#78350F,0_14px_24px_rgba(245,158,11,0.46)] active:translate-y-[4px] active:shadow-[inset_0_2px_4px_rgba(0,0,0,0.28),0_1px_0_#78350F,0_3px_8px_rgba(245,158,11,0.5)]',
-    active: 'bg-gradient-to-b from-[#FEF3C7] via-[#FBBF24] to-[#F59E0B] border border-white/90 translate-y-[4px] shadow-[inset_0_2px_4px_rgba(255,255,255,0.6),0_1px_0_#92400E,0_0_24px_rgba(245,158,11,0.85)]',
-    glowBar: 'bg-[#FEF08A]/90',
-    led: 'bg-[#FEF3C7] shadow-[0_0_8px_rgba(255,255,255,0.9)]',
+    idle: 'bg-gradient-to-b from-[#252019] via-[#181615] to-[#0F0F14] border border-[#F59E0B]/40 border-b-[#78350F] shadow-[inset_0_1px_0_rgba(251,191,36,0.22),inset_0_-2px_6px_rgba(0,0,0,0.45),0_4px_0_#14110D,0_8px_18px_-4px_rgba(245,158,11,0.22)] hover:-translate-y-0.5 hover:border-[#FBBF24]/80 hover:shadow-[inset_0_1px_0_rgba(253,230,138,0.35),0_6px_0_#14110D,0_12px_24px_-4px_rgba(245,158,11,0.36)] active:translate-y-[3px]',
+    active: 'bg-gradient-to-b from-[#FDE68A] via-[#F59E0B] to-[#B45309] border border-white/85 translate-y-[3px] shadow-[inset_0_2px_6px_rgba(255,255,255,0.45),0_1px_0_#78350F,0_0_28px_rgba(245,158,11,0.85)]',
+    glowBar: 'bg-[#F59E0B] shadow-[0_0_10px_rgba(245,158,11,0.8)]',
+    led: 'bg-[#FCD34D] shadow-[0_0_8px_rgba(245,158,11,0.9)]',
+    sub: 'text-[#FCD34D]',
   },
   emerald: {
-    idle: 'bg-gradient-to-b from-[#34D399] via-[#10B981] to-[#047857] border border-[#A7F3D0]/60 border-b-[#064E3B] shadow-[inset_0_2px_0_rgba(255,255,255,0.38),inset_0_-2px_0_rgba(0,0,0,0.22),0_5px_0_#064E3B,0_10px_18px_rgba(16,185,129,0.34)] hover:-translate-y-0.5 hover:brightness-110 hover:shadow-[inset_0_2px_0_rgba(255,255,255,0.46),inset_0_-2px_0_rgba(0,0,0,0.2),0_7px_0_#064E3B,0_14px_24px_rgba(16,185,129,0.46)] active:translate-y-[4px] active:shadow-[inset_0_2px_4px_rgba(0,0,0,0.28),0_1px_0_#064E3B,0_3px_8px_rgba(16,185,129,0.5)]',
-    active: 'bg-gradient-to-b from-[#D1FAE5] via-[#34D399] to-[#10B981] border border-white/90 translate-y-[4px] shadow-[inset_0_2px_4px_rgba(255,255,255,0.6),0_1px_0_#065F46,0_0_24px_rgba(16,185,129,0.85)]',
-    glowBar: 'bg-[#A7F3D0]/90',
-    led: 'bg-[#D1FAE5] shadow-[0_0_8px_rgba(255,255,255,0.9)]',
+    idle: 'bg-gradient-to-b from-[#172424] via-[#121A1D] to-[#0D1116] border border-[#10B981]/40 border-b-[#064E3B] shadow-[inset_0_1px_0_rgba(52,211,153,0.22),inset_0_-2px_6px_rgba(0,0,0,0.45),0_4px_0_#0A1312,0_8px_18px_-4px_rgba(16,185,129,0.22)] hover:-translate-y-0.5 hover:border-[#34D399]/80 hover:shadow-[inset_0_1px_0_rgba(167,243,208,0.35),0_6px_0_#0A1312,0_12px_24px_-4px_rgba(16,185,129,0.36)] active:translate-y-[3px]',
+    active: 'bg-gradient-to-b from-[#6EE7B7] via-[#10B981] to-[#047857] border border-white/85 translate-y-[3px] shadow-[inset_0_2px_6px_rgba(255,255,255,0.45),0_1px_0_#064E3B,0_0_28px_rgba(16,185,129,0.85)]',
+    glowBar: 'bg-[#10B981] shadow-[0_0_10px_rgba(16,185,129,0.8)]',
+    led: 'bg-[#34D399] shadow-[0_0_8px_rgba(16,185,129,0.9)]',
+    sub: 'text-[#6EE7B7]',
   },
   violet: {
-    idle: 'bg-gradient-to-b from-[#C084FC] via-[#A855F7] to-[#7E22CE] border border-[#E9D5FF]/60 border-b-[#581C87] shadow-[inset_0_2px_0_rgba(255,255,255,0.38),inset_0_-2px_0_rgba(0,0,0,0.22),0_5px_0_#581C87,0_10px_18px_rgba(168,85,247,0.36)] hover:-translate-y-0.5 hover:brightness-110 hover:shadow-[inset_0_2px_0_rgba(255,255,255,0.46),inset_0_-2px_0_rgba(0,0,0,0.2),0_7px_0_#581C87,0_14px_24px_rgba(168,85,247,0.48)] active:translate-y-[4px] active:shadow-[inset_0_2px_4px_rgba(0,0,0,0.28),0_1px_0_#581C87,0_3px_8px_rgba(168,85,247,0.52)]',
-    active: 'bg-gradient-to-b from-[#F3E8FF] via-[#C084FC] to-[#A855F7] border border-white/90 translate-y-[4px] shadow-[inset_0_2px_4px_rgba(255,255,255,0.6),0_1px_0_#6B21A8,0_0_24px_rgba(168,85,247,0.85)]',
-    glowBar: 'bg-[#E9D5FF]/90',
-    led: 'bg-[#F3E8FF] shadow-[0_0_8px_rgba(255,255,255,0.9)]',
+    idle: 'bg-gradient-to-b from-[#211B2D] via-[#161423] to-[#0E0E18] border border-[#A855F7]/40 border-b-[#581C87] shadow-[inset_0_1px_0_rgba(192,132,252,0.22),inset_0_-2px_6px_rgba(0,0,0,0.45),0_4px_0_#110D19,0_8px_18px_-4px_rgba(168,85,247,0.24)] hover:-translate-y-0.5 hover:border-[#C084FC]/80 hover:shadow-[inset_0_1px_0_rgba(233,213,255,0.35),0_6px_0_#110D19,0_12px_24px_-4px_rgba(168,85,247,0.4)] active:translate-y-[3px]',
+    active: 'bg-gradient-to-b from-[#D8B4FE] via-[#A855F7] to-[#7E22CE] border border-white/85 translate-y-[3px] shadow-[inset_0_2px_6px_rgba(255,255,255,0.45),0_1px_0_#581C87,0_0_28px_rgba(168,85,247,0.85)]',
+    glowBar: 'bg-[#A855F7] shadow-[0_0_10px_rgba(168,85,247,0.8)]',
+    led: 'bg-[#C084FC] shadow-[0_0_8px_rgba(168,85,247,0.9)]',
+    sub: 'text-[#D8B4FE]',
   },
   cobalt: {
-    idle: 'bg-gradient-to-b from-[#60A5FA] via-[#3B82F6] to-[#1D4ED8] border border-[#BFDBFE]/60 border-b-[#1E3A8A] shadow-[inset_0_2px_0_rgba(255,255,255,0.38),inset_0_-2px_0_rgba(0,0,0,0.22),0_5px_0_#1E3A8A,0_10px_18px_rgba(59,130,246,0.36)] hover:-translate-y-0.5 hover:brightness-110 hover:shadow-[inset_0_2px_0_rgba(255,255,255,0.46),inset_0_-2px_0_rgba(0,0,0,0.2),0_7px_0_#1E3A8A,0_14px_24px_rgba(59,130,246,0.48)] active:translate-y-[4px] active:shadow-[inset_0_2px_4px_rgba(0,0,0,0.28),0_1px_0_#1E3A8A,0_3px_8px_rgba(59,130,246,0.52)]',
-    active: 'bg-gradient-to-b from-[#DBEAFE] via-[#60A5FA] to-[#3B82F6] border border-white/90 translate-y-[4px] shadow-[inset_0_2px_4px_rgba(255,255,255,0.6),0_1px_0_#1E40AF,0_0_24px_rgba(59,130,246,0.85)]',
-    glowBar: 'bg-[#BFDBFE]/90',
-    led: 'bg-[#DBEAFE] shadow-[0_0_8px_rgba(255,255,255,0.9)]',
+    idle: 'bg-gradient-to-b from-[#1A2236] via-[#121827] to-[#0C101B] border border-[#3B82F6]/45 border-b-[#1E3A8A] shadow-[inset_0_1px_0_rgba(96,165,250,0.24),inset_0_-2px_6px_rgba(0,0,0,0.45),0_4px_0_#0A101E,0_8px_18px_-4px_rgba(59,130,246,0.26)] hover:-translate-y-0.5 hover:border-[#60A5FA]/85 hover:shadow-[inset_0_1px_0_rgba(191,219,254,0.38),0_6px_0_#0A101E,0_12px_24px_-4px_rgba(59,130,246,0.42)] active:translate-y-[3px]',
+    active: 'bg-gradient-to-b from-[#93C5FD] via-[#3B82F6] to-[#1D4ED8] border border-white/85 translate-y-[3px] shadow-[inset_0_2px_6px_rgba(255,255,255,0.45),0_1px_0_#1E3A8A,0_0_28px_rgba(59,130,246,0.85)]',
+    glowBar: 'bg-[#3B82F6] shadow-[0_0_10px_rgba(59,130,246,0.85)]',
+    led: 'bg-[#60A5FA] shadow-[0_0_8px_rgba(59,130,246,0.9)]',
+    sub: 'text-[#93C5FD]',
   },
   cyan: {
-    idle: 'bg-gradient-to-b from-[#22D3EE] via-[#06B6D4] to-[#0E7490] border border-[#A5F3FC]/60 border-b-[#164E63] shadow-[inset_0_2px_0_rgba(255,255,255,0.38),inset_0_-2px_0_rgba(0,0,0,0.22),0_5px_0_#164E63,0_10px_18px_rgba(6,182,212,0.36)] hover:-translate-y-0.5 hover:brightness-110 hover:shadow-[inset_0_2px_0_rgba(255,255,255,0.46),inset_0_-2px_0_rgba(0,0,0,0.2),0_7px_0_#164E63,0_14px_24px_rgba(6,182,212,0.48)] active:translate-y-[4px] active:shadow-[inset_0_2px_4px_rgba(0,0,0,0.28),0_1px_0_#164E63,0_3px_8px_rgba(6,182,212,0.52)]',
-    active: 'bg-gradient-to-b from-[#CFFAFE] via-[#22D3EE] to-[#06B6D4] border border-white/90 translate-y-[4px] shadow-[inset_0_2px_4px_rgba(255,255,255,0.6),0_1px_0_#155E75,0_0_24px_rgba(6,182,212,0.85)]',
-    glowBar: 'bg-[#A5F3FC]/90',
-    led: 'bg-[#CFFAFE] shadow-[0_0_8px_rgba(255,255,255,0.9)]',
+    idle: 'bg-gradient-to-b from-[#15242E] via-[#101922] to-[#0B1018] border border-[#06B6D4]/40 border-b-[#164E63] shadow-[inset_0_1px_0_rgba(34,211,238,0.22),inset_0_-2px_6px_rgba(0,0,0,0.45),0_4px_0_#081218,0_8px_18px_-4px_rgba(6,182,212,0.24)] hover:-translate-y-0.5 hover:border-[#22D3EE]/80 hover:shadow-[inset_0_1px_0_rgba(165,243,252,0.35),0_6px_0_#081218,0_12px_24px_-4px_rgba(6,182,212,0.4)] active:translate-y-[3px]',
+    active: 'bg-gradient-to-b from-[#67E8F9] via-[#06B6D4] to-[#0E7490] border border-white/85 translate-y-[3px] shadow-[inset_0_2px_6px_rgba(255,255,255,0.45),0_1px_0_#164E63,0_0_28px_rgba(6,182,212,0.85)]',
+    glowBar: 'bg-[#06B6D4] shadow-[0_0_10px_rgba(6,182,212,0.85)]',
+    led: 'bg-[#22D3EE] shadow-[0_0_8px_rgba(6,182,212,0.9)]',
+    sub: 'text-[#67E8F9]',
   },
 };
 
@@ -579,16 +583,11 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
     };
   }, []);
 
-  const greeting = (() => {
-    const h = new Date().getHours();
-    if (h < 12) return 'Morning session ready';
-    if (h < 18) return 'Afternoon studio session';
-    return 'Late-night studio session';
-  })();
-
   return (
     <div
-      className="relative flex-1 min-h-0 overflow-hidden bg-[#02040A] text-[#F1F3F9]"
+      className={`relative flex-1 min-h-0 overflow-hidden ${
+        theme === 'light' ? 'bg-[#F1F4FA] text-[#0F172A]' : 'bg-[#02040A] text-[#F1F3F9]'
+      }`}
       onClick={() => setMenuProjectId(null)}
     >
       {/* Full-Page Pinned Home Wallpaper (slightly faded with scroll parallax zoom) */}
@@ -607,8 +606,8 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
         aria-hidden="true"
         className={`pointer-events-none absolute inset-0 ${
           theme === 'light'
-            ? 'bg-gradient-to-b from-white/62 via-white/48 to-white/68'
-            : 'bg-gradient-to-b from-[#060812]/42 via-[#060812]/32 to-[#060812]/58'
+            ? 'bg-gradient-to-b from-white/78 via-white/62 to-[#F1F4FA]/90'
+            : 'bg-gradient-to-b from-[#060812]/66 via-[#060812]/52 to-[#060812]/84'
         }`}
       />
 
@@ -642,56 +641,18 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
         {/* Welcome / Interactive Launchpad (Studio Home) */}
         {mode === 'home' ? (
           <section className="space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div className="flex items-center gap-3.5">
-                <StemlineLogo size="lg" />
-                <div>
-                  <div className="text-xs font-medium text-[#3B82F6]">
-                    {greeting} <span className="text-[#646D82]">·</span>{' '}
-                    <span className="text-[#F87171]">Record. Mix. Master.</span>
-                  </div>
-                  <div className="mt-0.5 flex flex-wrap items-baseline gap-2.5">
-                    <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-wide text-[#F1F3F9]">
-                      DOVEXIO
-                    </h1>
-                    <span className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#9299AB]">
-                      BY D.VORTEXX
-                    </span>
-                  </div>
-                </div>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <div className="md:hidden">
+                <PWAInstallButton compact />
               </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="md:hidden">
-                  <PWAInstallButton compact />
-                </div>
-                {onToggleTheme && (
-                  <button
-                    type="button"
-                    onClick={onToggleTheme}
-                    className="flex h-10 items-center gap-2 rounded-lg border border-[#303542] bg-[#151821] px-3 text-xs font-medium text-[#9299AB] hover:border-[#3B82F6] hover:text-[#F1F3F9] transition-colors whitespace-nowrap"
-                    title={theme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
-                    aria-label={theme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
-                  >
-                    {theme === 'light' ? (
-                      <Moon className="h-4 w-4 text-[#3B82F6]" />
-                    ) : (
-                      <Sun className="h-4 w-4 text-[#F59E0B]" />
-                    )}
-                    <span className="hidden sm:inline">
-                      {theme === 'light' ? 'Dark Mode' : 'Light Mode'}
-                    </span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => onOpenNewProjectModal('blank')}
-                  className="studio-brand-gradient flex h-10 items-center gap-2 rounded-lg px-4 text-xs font-semibold text-white shadow-lg shadow-[#2563EB]/20 hover:brightness-110 active:scale-[0.98] transition-all whitespace-nowrap"
-                >
-                  <Plus className="h-4 w-4" />
-                  <span>Create New Project</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => onOpenNewProjectModal('blank')}
+                className="studio-brand-gradient flex h-10 items-center gap-2 rounded-lg px-4 text-xs font-semibold text-white shadow-lg shadow-[#2563EB]/20 hover:brightness-110 active:scale-[0.98] transition-all whitespace-nowrap"
+              >
+                <Plus className="h-4 w-4" />
+                <span>Create New Project</span>
+              </button>
             </div>
 
             {/* Atmospheric Studio Hero Stage + Interactive Pad & Spectrum Console */}
@@ -750,44 +711,44 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                 <>
                   <div className="relative overflow-hidden grid grid-cols-1 lg:grid-cols-12 gap-6 items-center p-5 sm:p-7 pt-12 sm:pt-7">
                     <img
-                      src={SECTION_STUDIO_IMG}
+                      src="/assets/aistudio/image_05a6f046.png"
                       alt=""
                       aria-hidden="true"
                       draggable={false}
-                      className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center opacity-80 select-none"
+                      className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center opacity-90 select-none"
                     />
                     <div
                       aria-hidden="true"
                       className={`pointer-events-none absolute inset-0 ${
                         theme === 'light'
-                          ? 'bg-gradient-to-r from-white/75 via-white/58 to-white/45'
-                          : 'bg-gradient-to-r from-[#060812]/65 via-[#060812]/45 to-[#060812]/35'
+                          ? 'bg-gradient-to-r from-white/88 via-white/72 to-white/54'
+                          : 'bg-gradient-to-r from-[#070A14]/78 via-[#070A14]/56 to-[#070A14]/42'
                       }`}
                     />
                     {/* Left Column: Launch Actions */}
-                    <div className="relative z-10 lg:col-span-6 space-y-3.5">
-                      <div className="flex items-center gap-2 text-xs font-medium">
-                        <span className="h-1.5 w-4 rounded-full bg-[#EF4444]" />
-                        <span className="h-1.5 w-4 rounded-full bg-[#3B82F6]" />
-                        <span className="text-[#9299AB]">24-Bit Multitrack &amp; Mastering Console</span>
+                    <div className="relative z-10 lg:col-span-6 space-y-4">
+                      <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em]">
+                        <span className="h-[3px] w-5 rounded-full bg-[#EF4444] shadow-[0_0_10px_rgba(239,68,68,0.9)]" />
+                        <span className="h-[3px] w-7 rounded-full bg-[#3B82F6] shadow-[0_0_10px_rgba(59,130,246,0.9)]" />
+                        <span className="text-[#FDA4AF] font-bold tracking-[0.16em]">DOVEXIO · MASTERING CONSOLE</span>
                       </div>
-                      <h2 className="font-display text-xl sm:text-2xl font-bold text-[#F1F3F9] text-balance leading-snug">
+                      <h2 className="font-display text-2xl sm:text-[32px] font-bold italic text-white text-balance leading-[1.15] tracking-[-0.02em]">
                         {lastProject
-                          ? `Continue "${lastProject.name}" or trigger the studio pad console.`
-                          : 'Record vocals, program beats, and master tracks in one console.'}
+                          ? `Continue "${lastProject.name}" with master-class precision.`
+                          : 'Record pristine vocals, program heavy beats, and master hits.'}
                       </h2>
-                      <p className="text-xs sm:text-sm text-[#9299AB] max-w-xl">
-                        Low-latency multitrack recording, live AutoPitch vocal processing, tactile step sequencing, and LR4 multiband mastering ready offline.
+                      <p className="text-xs sm:text-[14px] leading-relaxed text-[#FCE7F3]/90 max-w-xl font-sans italic">
+                        Built for intentionality and elite production. Experience zero-latency spectral denoising, silky AutoPitch tuning, and rich analog warmth.
                       </p>
-                      <div className="pt-1 flex flex-wrap items-center gap-2.5">
+                      <div className="pt-1.5 flex flex-wrap items-center gap-2.5">
                         {lastProject && (
                           <button
                             type="button"
                             onClick={() => onOpenProject(lastProject)}
-                            className="flex h-11 sm:h-10 w-full sm:w-auto items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-4 text-xs font-semibold text-white shadow-md shadow-[#2563EB]/25 hover:bg-[#3B82F6] active:scale-[0.98] transition-all whitespace-nowrap"
+                            className="studio-red-card flex h-11 sm:h-10 w-full sm:w-auto items-center justify-center gap-2 rounded-xl px-6 text-xs font-bold italic text-white hover:brightness-110 active:scale-[0.98] whitespace-nowrap"
                           >
-                            <Play className="h-3.5 w-3.5 fill-current" />
-                            <span>Continue Last Session</span>
+                            <Play className="h-3.5 w-3.5 fill-current text-white" />
+                            <span>Continue Session</span>
                           </button>
                         )}
                         <button
@@ -797,9 +758,9 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                               ? onQuickStartAction('vocal_rec', 'vocal')
                               : onOpenNewProjectModal('vocal_rec')
                           }
-                          className="flex h-11 sm:h-10 flex-1 sm:flex-none items-center justify-center gap-2 rounded-lg border border-[#EF4444]/55 bg-[#151821]/90 px-4 text-xs font-medium text-[#F1F3F9] hover:bg-[#EF4444]/18 active:scale-[0.98] transition-all whitespace-nowrap backdrop-blur-xs"
+                          className="flex h-11 sm:h-10 flex-1 sm:flex-none items-center justify-center gap-2 rounded-xl border border-[#EF4444]/50 bg-[#151821]/85 px-4 text-xs font-semibold text-[#F1F3F9] hover:bg-[#EF4444]/18 hover:border-[#EF4444] active:scale-[0.98] transition-all whitespace-nowrap backdrop-blur-sm"
                         >
-                          <Mic2 className="h-3.5 w-3.5 text-[#EF4444]" />
+                          <Mic2 className="h-3.5 w-3.5 text-[#F87171]" />
                           <span>Record Vocals</span>
                         </button>
                         <button
@@ -809,10 +770,18 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                               ? onQuickStartAction('trap_banger', 'beats')
                               : onOpenNewProjectModal('trap_banger')
                           }
-                          className="flex h-11 sm:h-10 flex-1 sm:flex-none items-center justify-center gap-2 rounded-lg border border-[#3B82F6]/55 bg-[#151821]/90 px-4 text-xs font-medium text-[#F1F3F9] hover:bg-[#3B82F6]/18 active:scale-[0.98] transition-all whitespace-nowrap backdrop-blur-xs"
+                          className="flex h-11 sm:h-10 flex-1 sm:flex-none items-center justify-center gap-2 rounded-xl border border-[#3B82F6]/50 bg-[#151821]/85 px-4 text-xs font-semibold text-[#F1F3F9] hover:bg-[#3B82F6]/18 hover:border-[#3B82F6] active:scale-[0.98] transition-all whitespace-nowrap backdrop-blur-sm"
                         >
-                          <Grid2x2 className="h-3.5 w-3.5 text-[#3B82F6]" />
+                          <Grid2x2 className="h-3.5 w-3.5 text-[#60A5FA]" />
                           <span>Beat Maker</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => audioInputRef.current?.click()}
+                          className="flex h-11 sm:h-10 items-center justify-center gap-2 rounded-xl border border-[#303542] bg-[#151821]/75 px-3.5 text-xs font-medium text-[#9299AB] hover:border-[#3B82F6]/60 hover:text-[#F1F3F9] active:scale-[0.98] transition-all whitespace-nowrap backdrop-blur-sm"
+                        >
+                          <Upload className="h-3.5 w-3.5 text-[#3B82F6]" />
+                          <span>Import Beat</span>
                         </button>
                       </div>
                     </div>
@@ -903,31 +872,35 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                                   pad.trigger();
                                 }
                               }}
-                              className={`group relative flex min-h-[64px] flex-col items-start justify-between overflow-hidden rounded-xl px-2.5 py-2 text-left transition-all duration-100 select-none touch-manipulation ${
+                              className={`group relative flex min-h-[66px] flex-col items-start justify-between overflow-hidden rounded-xl px-2.5 py-2 text-left transition-all duration-100 select-none touch-manipulation ${
                                 activeFlash ? palette.active : palette.idle
                               }`}
                             >
-                              {/* Specular top glass sheen */}
+                              {/* Subtle anodized specular highlight */}
                               <span
                                 aria-hidden="true"
-                                className="pointer-events-none absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/25 to-transparent"
+                                className="pointer-events-none absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/10 to-transparent"
                               />
                               <div className="relative z-10 flex w-full items-center justify-between gap-1">
-                                <span className="text-[10px] font-mono font-bold tabular-nums text-white/90 drop-shadow-[0_1px_1px_rgba(0,0,0,0.4)]">
+                                <span
+                                  className={`text-[10px] font-mono font-semibold tabular-nums ${
+                                    activeFlash ? 'text-white' : palette.sub
+                                  }`}
+                                >
                                   {pad.sub}
                                 </span>
                                 <span
-                                  className={`h-2 w-2 rounded-full ${
-                                    activeFlash ? 'bg-white scale-110' : palette.led
+                                  className={`h-2 w-2 rounded-full transition-transform ${
+                                    activeFlash ? 'bg-white scale-125' : palette.led
                                   }`}
                                 />
                               </div>
-                              <span className="relative z-10 mt-1 text-xs font-bold truncate w-full text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)]">
+                              <span className="relative z-10 mt-1 text-xs font-semibold truncate w-full text-[#F3F5FB]">
                                 {pad.label}
                               </span>
-                              {/* Tactile backlit light-pipe bottom rim */}
+                              {/* Backlit LED light-pipe bottom rim */}
                               <span
-                                className={`relative z-10 mt-1.5 block h-0.5 w-full rounded-full ${
+                                className={`relative z-10 mt-1.5 block h-[2.5px] w-full rounded-full ${
                                   activeFlash ? 'bg-white' : palette.glowBar
                                 }`}
                               />
@@ -1057,29 +1030,14 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
 
         {/* Recent / All Projects */}
         <section
-          className={`relative overflow-hidden rounded-2xl border p-4 sm:p-5 shadow-xl ${
-            theme === 'light' ? 'border-white/60' : 'border-white/15'
+          className={`relative overflow-hidden rounded-2xl border studio-glass-surface p-4 sm:p-6 ${
+            theme === 'light' ? 'border-[#CBD5E1]/80' : 'border-white/10'
           }`}
         >
-          <img
-            src={SECTION_STUDIO_IMG}
-            alt=""
-            aria-hidden="true"
-            draggable={false}
-            className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center opacity-78 select-none"
-          />
-          <div
-            aria-hidden="true"
-            className={`pointer-events-none absolute inset-0 ${
-              theme === 'light'
-                ? 'bg-gradient-to-b from-white/75 via-white/62 to-white/78'
-                : 'bg-gradient-to-b from-[#060812]/62 via-[#060812]/48 to-[#060812]/66'
-            }`}
-          />
-          <div className="relative z-10 space-y-4">
+          <div className="relative z-10 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
-              <h2 className="font-display text-sm font-semibold uppercase tracking-wider text-[#9299AB]">
+              <h2 className="font-display text-base font-bold tracking-tight text-[#F1F3F9]">
                 {mode === 'home' ? 'Recent Projects' : 'All Sessions'}
               </h2>
               <div className="flex items-center gap-1 rounded-lg border border-[#303542] bg-[#151821] p-0.5 text-xs">
@@ -1170,13 +1128,18 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                 return (
                   <div
                     key={project.id}
-                    className={`group relative flex flex-col justify-between rounded-xl border studio-rack-panel p-4 transition-all duration-150 hover:-translate-y-0.5 ${
+                    className={`group relative flex flex-col justify-between rounded-2xl border-2 studio-red-card p-4 text-white transition-all duration-150 hover:-translate-y-1 ${
                       isCurrent
-                        ? 'border-[#3B82F6]'
-                        : 'border-[#303542] hover:border-[#3B82F6]/60'
+                        ? 'border-t-rose-100/90 border-x-rose-200/80 border-b-[#3B0707] ring-2 ring-white/30'
+                        : 'border-t-[#FCA5A5]/65 border-x-[#F87171]/50 border-b-[#450A0A] hover:border-t-rose-100/80 hover:border-x-rose-300/75'
                     }`}
                   >
-                    <div className="space-y-3">
+                    {/* 3D Top Bevel Specular Gloss */}
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-0 top-0 h-16 rounded-t-2xl bg-gradient-to-b from-white/14 to-transparent"
+                    />
+                    <div className="relative z-10 space-y-3">
                       <div className="relative">
                         <ProjectWaveformArtwork project={project} />
                         <div className="absolute right-2 top-2 flex items-center gap-1.5 sm:gap-1">
@@ -1226,12 +1189,12 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                                   if (e.key === 'Escape') setRenamingId(null);
                                 }}
                                 onBlur={() => commitRename(project.id)}
-                                className="h-7 w-full rounded border border-[#3B82F6] bg-[#0B0D12] px-2 text-sm font-semibold text-[#F1F3F9] focus:outline-none"
+                                className="h-7 w-full rounded border border-rose-300 bg-[#450A0A] px-2 text-sm font-semibold text-white focus:outline-none"
                               />
                               <button
                                 type="button"
                                 onClick={() => commitRename(project.id)}
-                                className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-[#3B82F6] text-white"
+                                className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-white text-[#991B1B]"
                                 aria-label="Save name"
                               >
                                 <Check className="h-3.5 w-3.5" />
@@ -1243,12 +1206,12 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                               onClick={() => onOpenProject(project)}
                               className="text-left w-full"
                             >
-                              <h3 className="font-display text-sm font-semibold text-[#F1F3F9] group-hover:text-[#60A5FA] transition-colors truncate">
+                              <h3 className="font-display text-sm font-semibold text-white group-hover:text-rose-100 transition-colors truncate">
                                 {project.name}
                               </h3>
                             </button>
                           )}
-                          <div className="mt-1 font-mono text-[11px] text-[#9299AB] tabular-nums truncate">
+                          <div className="mt-1 font-mono text-[11px] text-rose-100/85 tabular-nums truncate">
                             {project.bpm} BPM · {project.rootKey} {project.scale.replace('_', ' ')} ·{' '}
                             {formatDurationEstimate(project)}
                           </div>
@@ -1262,7 +1225,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                               setConfirmDeleteId(null);
                               setMenuProjectId(isOpenMenu ? null : project.id);
                             }}
-                            className="flex h-7 w-7 items-center justify-center rounded-md text-[#9299AB] hover:bg-[#20242F] hover:text-[#F1F3F9]"
+                            className="flex h-7 w-7 items-center justify-center rounded-md text-rose-100/85 hover:bg-white/15 hover:text-white"
                             aria-label={`Project options for ${project.name}`}
                           >
                             <MoreVertical className="h-4 w-4" />
@@ -1355,14 +1318,14 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                       </div>
                     </div>
 
-                    <div className="mt-3 flex items-center justify-between border-t border-[#303542] pt-2.5 text-[11px] text-[#646D82] tabular-nums">
+                    <div className="mt-3 flex items-center justify-between border-t border-white/15 pt-2.5 text-[11px] text-rose-100/80 tabular-nums">
                       <span>
                         {project.tracks.length} tracks · Updated {formatDate(project.updatedAt)}
                       </span>
                       <button
                         type="button"
                         onClick={() => onOpenProject(project)}
-                        className="font-semibold text-[#3B82F6] hover:text-[#60A5FA] whitespace-nowrap"
+                        className="font-semibold text-white hover:text-rose-200 whitespace-nowrap"
                       >
                         Open
                       </button>
@@ -1492,10 +1455,10 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
         {/* Visual Studio Templates Section */}
         <section className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-display text-sm font-semibold uppercase tracking-wider text-[#9299AB]">
+            <h2 className="font-display text-base font-bold tracking-tight text-[#F1F3F9]">
               Studio Templates
             </h2>
-            <span className="text-xs text-[#646D82]">Audition sound preview or launch template</span>
+            <span className="text-xs text-[#9299AB]">Preview the sound or jump right in</span>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1515,10 +1478,10 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                       onOpenNewProjectModal(tpl.id);
                     }
                   }}
-                  className={`group relative flex flex-col justify-between overflow-hidden rounded-xl border border-[#303542] studio-rack-panel text-left transition-all duration-150 hover:-translate-y-0.5 ${
+                  className={`group relative flex flex-col justify-between overflow-hidden rounded-2xl border border-[#303542] studio-rack-panel text-left transition-all duration-150 hover:-translate-y-0.5 ${
                     isRedCard
-                      ? 'hover:border-[#EF4444]/75'
-                      : 'hover:border-[#3B82F6]/75'
+                      ? 'hover:border-[#EF4444]/75 hover:shadow-[0_14px_30px_-14px_rgba(239,68,68,0.32)]'
+                      : 'hover:border-[#3B82F6]/75 hover:shadow-[0_14px_30px_-14px_rgba(59,130,246,0.32)]'
                   }`}
                 >
                   {/* Visual Hardware Thumbnail Banner */}

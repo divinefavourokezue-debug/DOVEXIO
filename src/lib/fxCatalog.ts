@@ -209,6 +209,20 @@ export const FX_CATALOG: FxEffectDef[] = [
     ],
   },
   {
+    id: 'denoiser',
+    name: 'Studio Denoiser',
+    shortName: 'DENOISE',
+    category: 'dynamics',
+    description: 'Spectral AI-free room, fan, hum, and mic hiss remover that keeps vocals warm and airy.',
+    accent: 'cyan',
+    params: [
+      { key: 'amount', label: 'Reduction', min: 0, max: 1, step: 0.02, defaultValue: 0.65, format: pct },
+      { key: 'sensitivity', label: 'Sensitiv', min: 0, max: 1, step: 0.02, defaultValue: 0.55, format: pct },
+      { key: 'preserveVoice', label: 'Voice Safe', min: 0, max: 1, step: 0.02, defaultValue: 0.72, format: pct },
+      { key: 'rumbleCut', label: 'Sub Cut', min: 0, max: 1, step: 1, defaultValue: 1, control: 'toggle' },
+    ],
+  },
+  {
     id: 'deesser',
     name: 'DeEsser',
     shortName: 'DE-ESS',

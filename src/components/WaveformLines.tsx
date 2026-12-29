@@ -109,6 +109,26 @@ function resamplePeaksToLines(peaks: number[], targetCount: number): Array<[numb
   return out;
 }
 
+function ensureWaveformContrastColor(color: string): string {
+  const hex = color.trim();
+  const match = /^#([0-9a-f]{6})$/i.exec(hex);
+  if (!match) return color;
+  const num = parseInt(match[1], 16);
+  let r = (num >> 16) & 255;
+  let g = (num >> 8) & 255;
+  let b = num & 255;
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  // Lift only ultra-dark colors so voice waves never disappear into dark clip panes
+  if (luminance < 0.28) {
+    const lift = 0.52;
+    r = Math.round(r + (255 - r) * lift);
+    g = Math.round(g + (255 - g) * lift);
+    b = Math.round(b + (255 - b) * lift);
+    return `rgb(${r}, ${g}, ${b})`;
+  }
+  return hex;
+}
+
 export const WaveformLines: React.FC<WaveformLinesProps> = ({
   buffer,
   offsetSec = 0,
@@ -119,6 +139,7 @@ export const WaveformLines: React.FC<WaveformLinesProps> = ({
   showEnvelope = true,
   showCenterLine = true,
 }) => {
+  const strokeColor = useMemo(() => ensureWaveformContrastColor(color), [color]);
   // Aim for crisp ~2.5–3px spacing between vertical waveform lines, just like BandLab
   const targetLines = Math.min(520, Math.max(16, Math.round(widthPx / 2.8)));
 
@@ -169,21 +190,21 @@ export const WaveformLines: React.FC<WaveformLinesProps> = ({
           y1={20}
           x2={Math.max(1, count)}
           y2={20}
-          stroke={color}
-          strokeOpacity={0.28}
+          stroke={strokeColor}
+          strokeOpacity={0.34}
           strokeWidth={1}
           vectorEffect="non-scaling-stroke"
         />
       )}
       {showEnvelope && fillPath && (
-        <path d={fillPath} fill={color} fillOpacity={0.14} />
+        <path d={fillPath} fill={strokeColor} fillOpacity={0.2} />
       )}
       {linesPath && (
         <path
           d={linesPath}
-          stroke={color}
-          strokeOpacity={0.94}
-          strokeWidth={1.15}
+          stroke={strokeColor}
+          strokeOpacity={0.98}
+          strokeWidth={1.2}
           strokeLinecap="round"
           fill="none"
           vectorEffect="non-scaling-stroke"
