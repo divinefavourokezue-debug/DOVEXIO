@@ -589,16 +589,13 @@ export async function renderProjectOffline(
         if (durSec > 0.01 && offsetSec < buf.duration) {
           const fadeInSec = Math.min(durSec * 0.45, beatsToSeconds(clip.audio.fadeIn || 0, project.bpm));
           const fadeOutSec = Math.min(durSec * 0.45, beatsToSeconds(clip.audio.fadeOut || 0, project.bpm));
-          if (fadeInSec > 0.01) {
-            g.gain.setValueAtTime(0.0001, startSec);
-            g.gain.linearRampToValueAtTime(targetGain, startSec + fadeInSec);
-          } else {
-            g.gain.setValueAtTime(targetGain, startSec);
-          }
-          if (fadeOutSec > 0.01) {
-            g.gain.setValueAtTime(targetGain, startSec + Math.max(0.01, durSec - fadeOutSec));
-            g.gain.linearRampToValueAtTime(0.0001, startSec + durSec);
-          }
+          const effFadeIn = Math.max(0.003, fadeInSec);
+          const effFadeOut = Math.max(0.003, fadeOutSec);
+          g.gain.setValueAtTime(0.0001, startSec);
+          g.gain.linearRampToValueAtTime(targetGain, startSec + effFadeIn);
+          const fadeOutStart = startSec + Math.max(effFadeIn, durSec - effFadeOut);
+          g.gain.setValueAtTime(targetGain, fadeOutStart);
+          g.gain.linearRampToValueAtTime(0.0001, startSec + durSec);
           src.connect(g).connect(input);
           src.start(startSec, offsetSec, durSec);
         }

@@ -19,30 +19,43 @@ function yinDetect(buf, dsSr, maxLag, cmnd) {
   const len = buf.length;
   let rmsSq = 0;
   let zcrCount = 0;
-  for (let i = 0; i < len; i++) {
+  for (let i = 0; i < len; i += 2) {
     const v = buf[i];
     rmsSq += v * v;
-    if (i > 0 && (v >= 0) !== (buf[i - 1] >= 0)) zcrCount++;
+    if (i > 1 && (v >= 0) !== (buf[i - 2] >= 0)) zcrCount++;
   }
-  const rms = Math.sqrt(rmsSq / len);
-  if (rms < 0.011) return null;
+  const rms = Math.sqrt((rmsSq * 2) / len);
+  if (rms < 0.0125) return null;
 
   // Leave unvoiced sibilants & consonants ("s", "t", "f", "ch", breath) untouched for natural clarity
-  if (zcrCount / Math.max(1, len - 1) > 0.23) return null;
+  if (zcrCount / Math.max(1, (len >> 1) - 1) > 0.22) return null;
 
-  const minLag = Math.max(5, Math.floor(dsSr / 980));
+  const minLag = Math.max(8, Math.floor(dsSr / 980));
   if (maxLag <= minLag + 2) return null;
 
   cmnd[0] = 1;
-  let runningSum = 0;
   const limit = len - maxLag;
 
-  for (let tau = 1; tau <= maxLag; tau++) {
+  // Base cumulative energy approximation for sub-minLag range
+  let initSum = 0;
+  for (let j = 0; j < limit; j += 4) {
+    const d = buf[j] - buf[j + minLag];
+    initSum += d * d;
+  }
+  let runningSum = initSum * 4 * minLag;
+
+  for (let tau = 1; tau < minLag; tau++) {
+    cmnd[tau] = 1.0;
+  }
+
+  for (let tau = minLag; tau <= maxLag; tau++) {
     let sum = 0;
-    for (let j = 0; j < limit; j++) {
+    // Step j by 2 cuts inner loop ops by 50% while preserving difference curve shape
+    for (let j = 0; j < limit; j += 2) {
       const d = buf[j] - buf[j + tau];
       sum += d * d;
     }
+    sum *= 2;
     runningSum += sum;
     cmnd[tau] = runningSum > 1e-8 ? (sum * tau) / runningSum : 1;
   }
@@ -57,7 +70,7 @@ function yinDetect(buf, dsSr, maxLag, cmnd) {
   }
 
   if (tauEstimate < 0) {
-    let minVal = 0.23;
+    let minVal = 0.24;
     for (let tau = minLag; tau < maxLag; tau++) {
       if (cmnd[tau] < minVal) {
         minVal = cmnd[tau];
@@ -68,7 +81,7 @@ function yinDetect(buf, dsSr, maxLag, cmnd) {
   if (tauEstimate < 0) return null;
 
   let betterTau = tauEstimate;
-  if (tauEstimate > 1 && tauEstimate < maxLag) {
+  if (tauEstimate > minLag && tauEstimate < maxLag) {
     const s0 = cmnd[tauEstimate - 1];
     const s1 = cmnd[tauEstimate];
     const s2 = cmnd[tauEstimate + 1];
@@ -90,11 +103,10 @@ function median3Val(a, b, c) {
   return b > c ? c : b;
 }
 
-function readRingCubicBuf(ring, ringSize, ringMask, pos) {
-  let p = pos % ringSize;
-  if (p < 0) p += ringSize;
-  const i1 = Math.floor(p) & ringMask;
-  const t = p - Math.floor(p);
+function readRingCubicBuf(ring, ringMask, pos) {
+  const pFloor = Math.floor(pos);
+  const t = pos - pFloor;
+  const i1 = pFloor & ringMask;
   const i0 = (i1 - 1) & ringMask;
   const i2 = (i1 + 1) & ringMask;
   const i3 = (i1 + 2) & ringMask;
@@ -186,6 +198,11 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
     this.envCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.015));
     this.engageAlpha = Math.exp(-1 / Math.max(1, sampleRate * 0.022));
     this.holdMax = Math.floor(sampleRate * 0.11);
+
+    this.hannTab = new Float32Array(2048);
+    for (let i = 0; i < 2048; i++) {
+      this.hannTab[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / 2048));
+    }
 
     this.port.onmessage = (ev) => {
       if (ev.data && Array.isArray(ev.data.scaleClasses) && ev.data.scaleClasses.length > 0) {
@@ -279,6 +296,7 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
 
     const ratioCoeff = this.cachedRatioCoeff;
     const engageAlpha = this.engageAlpha;
+    const hann = this.hannTab;
 
     for (let i = 0; i < blockLen; i++) {
       let rawIn = inCh[i];
@@ -324,9 +342,9 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
         if (this.detectIdx >= this.detectSize) this.detectIdx = 0;
         this.detectHop++;
 
-        if (this.detectHop >= 384) {
+        if (this.detectHop >= 512) {
           this.detectHop = 0;
-          if (this.envRms >= 0.008) {
+          if (this.envRms >= 0.0125) {
             const dSize = this.detectSize;
             let rIdx = this.detectIdx;
             for (let k = 0; k < this.dsSize; k++) {
@@ -411,7 +429,7 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
         this.shiftEngage = engageAlpha * this.shiftEngage + (1 - engageAlpha) * engageTarget;
 
         const dryDelay = 32 + 0.5 * this.grainSize;
-        const dryAligned = readRingCubicBuf(this.ring, this.ringSize, this.ringMask, this.writePos - dryDelay);
+        const dryAligned = readRingCubicBuf(this.ring, this.ringMask, this.writePos - dryDelay);
 
         if (this.shiftEngage > 0.002) {
           const delta = 1 - this.currentRatio;
@@ -420,14 +438,14 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
 
           const p1 = this.phase;
           const p2 = (this.phase + 0.5) % 1;
-          const w1 = 0.5 * (1 - Math.cos(2 * Math.PI * p1));
-          const w2 = 0.5 * (1 - Math.cos(2 * Math.PI * p2));
+          const w1 = hann[(Math.floor(p1 * 2047)) & 2047];
+          const w2 = hann[(Math.floor(p2 * 2047)) & 2047];
 
           const read1 = this.writePos - 32 - p1 * this.grainSize;
           const read2 = this.writePos - 32 - p2 * this.grainSize;
           const wet =
-            readRingCubicBuf(this.ring, this.ringSize, this.ringMask, read1) * w1 +
-            readRingCubicBuf(this.ring, this.ringSize, this.ringMask, read2) * w2;
+            readRingCubicBuf(this.ring, this.ringMask, read1) * w1 +
+            readRingCubicBuf(this.ring, this.ringMask, read2) * w2;
           // Note: correction strength already scales diffSemis directly in snapRatio,
           // so crossfading shiftEngage only happens gracefully at unvoiced boundaries (0 comb-filtering!).
           x = dryAligned * (1 - this.shiftEngage) + wet * this.shiftEngage;
@@ -482,8 +500,8 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
     super();
     this.scaleClasses = [0, 2, 3, 5, 7, 8, 10];
     this.envRms = 0;
-    this.detectSize = 1536;
-    this.dsSize = 768;
+    this.detectSize = 1280;
+    this.dsSize = 640;
     this.dsSr = sampleRate * 0.5;
     this.detectBuf = new Float32Array(this.detectSize);
     this.dsBuf = new Float32Array(this.dsSize);
@@ -522,6 +540,11 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
 
     this.envCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.012));
     this.engageAlpha = Math.exp(-1 / Math.max(1, sampleRate * 0.02));
+
+    this.hannTab = new Float32Array(2048);
+    for (let i = 0; i < 2048; i++) {
+      this.hannTab[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / 2048));
+    }
 
     // Gentle high-passed shimmer filter on harmony voice so harmonies tuck warmly behind lead
     this.harmHpX = 0;
@@ -598,6 +621,7 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
     const ratioCoeff = this.cachedRatioCoeff;
     const envCoeff = this.envCoeff;
     const engageAlpha = this.engageAlpha;
+    const hann = this.hannTab;
     const effCorrStrength = Math.max(0, Math.min(1, strength * wetDry));
     const transposeRatio = Math.abs(pitchShiftSemis) > 0.05 ? Math.pow(2, (pitchShiftSemis * wetDry) / 12) : 1.0;
 
@@ -630,9 +654,9 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
       if (this.detectIdx >= this.detectSize) this.detectIdx = 0;
       this.detectHop++;
 
-      if (this.detectHop >= 384) {
+      if (this.detectHop >= 512) {
         this.detectHop = 0;
-        if (this.envRms >= 0.007) {
+        if (this.envRms >= 0.0125) {
           const dSize = this.detectSize;
           let rIdx = this.detectIdx;
           for (let k = 0; k < this.dsSize; k++) {
@@ -711,8 +735,8 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
       this.harmEngage = engageAlpha * this.harmEngage + (1 - engageAlpha) * (needsHarm ? 1.0 : 0.0);
 
       const dryDelay = 32 + 0.5 * this.grainSize;
-      const dryL = readRingCubicBuf(this.ringL, this.ringSize, this.ringMask, this.writePos - dryDelay);
-      const dryR = readRingCubicBuf(this.ringR, this.ringSize, this.ringMask, this.writePos - dryDelay);
+      const dryL = readRingCubicBuf(this.ringL, this.ringMask, this.writePos - dryDelay);
+      const dryR = readRingCubicBuf(this.ringR, this.ringMask, this.writePos - dryDelay);
 
       let outLeadL = dryL;
       let outLeadR = dryR;
@@ -724,17 +748,17 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
 
         const p1 = this.phaseLead;
         const p2 = (this.phaseLead + 0.5) % 1;
-        const w1 = 0.5 * (1 - Math.cos(2 * Math.PI * p1));
-        const w2 = 0.5 * (1 - Math.cos(2 * Math.PI * p2));
+        const w1 = hann[(Math.floor(p1 * 2047)) & 2047];
+        const w2 = hann[(Math.floor(p2 * 2047)) & 2047];
         const r1 = this.writePos - 32 - p1 * this.grainSize;
         const r2 = this.writePos - 32 - p2 * this.grainSize;
 
         const wetL =
-          readRingCubicBuf(this.ringL, this.ringSize, this.ringMask, r1) * w1 +
-          readRingCubicBuf(this.ringL, this.ringSize, this.ringMask, r2) * w2;
+          readRingCubicBuf(this.ringL, this.ringMask, r1) * w1 +
+          readRingCubicBuf(this.ringL, this.ringMask, r2) * w2;
         const wetR =
-          readRingCubicBuf(this.ringR, this.ringSize, this.ringMask, r1) * w1 +
-          readRingCubicBuf(this.ringR, this.ringSize, this.ringMask, r2) * w2;
+          readRingCubicBuf(this.ringR, this.ringMask, r1) * w1 +
+          readRingCubicBuf(this.ringR, this.ringMask, r2) * w2;
 
         outLeadL = dryL * (1 - this.shiftEngage) + wetL * this.shiftEngage;
         outLeadR = dryR * (1 - this.shiftEngage) + wetR * this.shiftEngage;
@@ -751,19 +775,19 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
 
         const l1 = this.phaseHarmL;
         const l2 = (this.phaseHarmL + 0.5) % 1;
-        const lw1 = 0.5 * (1 - Math.cos(2 * Math.PI * l1));
-        const lw2 = 0.5 * (1 - Math.cos(2 * Math.PI * l2));
+        const lw1 = hann[(Math.floor(l1 * 2047)) & 2047];
+        const lw2 = hann[(Math.floor(l2 * 2047)) & 2047];
         const hL =
-          readRingCubicBuf(this.ringL, this.ringSize, this.ringMask, this.writePos - 48 - l1 * this.grainSize) * lw1 +
-          readRingCubicBuf(this.ringL, this.ringSize, this.ringMask, this.writePos - 48 - l2 * this.grainSize) * lw2;
+          readRingCubicBuf(this.ringL, this.ringMask, this.writePos - 48 - l1 * this.grainSize) * lw1 +
+          readRingCubicBuf(this.ringL, this.ringMask, this.writePos - 48 - l2 * this.grainSize) * lw2;
 
         const r1 = this.phaseHarmR;
         const r2 = (this.phaseHarmR + 0.5) % 1;
-        const rw1 = 0.5 * (1 - Math.cos(2 * Math.PI * r1));
-        const rw2 = 0.5 * (1 - Math.cos(2 * Math.PI * r2));
+        const rw1 = hann[(Math.floor(r1 * 2047)) & 2047];
+        const rw2 = hann[(Math.floor(r2 * 2047)) & 2047];
         const hR =
-          readRingCubicBuf(this.ringR, this.ringSize, this.ringMask, this.writePos - 72 - r1 * this.grainSize) * rw1 +
-          readRingCubicBuf(this.ringR, this.ringSize, this.ringMask, this.writePos - 72 - r2 * this.grainSize) * rw2;
+          readRingCubicBuf(this.ringR, this.ringMask, this.writePos - 72 - r1 * this.grainSize) * rw1 +
+          readRingCubicBuf(this.ringR, this.ringMask, this.writePos - 72 - r2 * this.grainSize) * rw2;
 
         // Clean high-pass above 210 Hz on harmony layer so bass stays crisp & center lead stays punchy
         const hMid = 0.5 * (hL + hR);
@@ -1177,6 +1201,15 @@ class StemlineDenoiserProcessor extends AudioWorkletProcessor {
     // Track noise floor during non-silent frames without letting loud singing drag it up
     const avgBinPow = totalPow / (numBins - 1);
     const isActiveAudio = avgBinPow > 1e-11;
+    if (!isActiveAudio) {
+      for (let i = 0; i < n; i++) {
+        const idx = (startIdx + i) & mask;
+        this.outRingL[idx] = 0;
+        if (hasStereo) this.outRingR[idx] = 0;
+      }
+      return;
+    }
+
     let noiseAvgPow = 0;
     for (let k = this.vocalLowBin; k <= this.vocalHighBin; k++) {
       noiseAvgPow += this.noisePsd[k];

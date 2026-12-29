@@ -2205,21 +2205,19 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                                 eq: { ...preset.eq },
                                 comp: { ...preset.comp },
                                 fx: { ...preset.fx },
-                                ...(customPreset?.fxBypass
-                                  ? { fxBypass: { ...customPreset.fxBypass } }
-                                  : {}),
-                                ...(customPreset?.gate
-                                  ? { gate: { ...customPreset.gate } }
-                                  : {}),
-                                ...(customPreset?.sidechain
-                                  ? { sidechain: { ...customPreset.sidechain } }
-                                  : {}),
-                                ...(isRawPreset
-                                  ? { fxChain: [] }
-                                  : presetChain
-                                    ? { fxChain: presetChain }
-                                    : {}),
-                                ...(presetMix !== undefined ? { fxMix: presetMix } : {}),
+                                fxBypass: (customPreset?.fxBypass ?? ('fxBypass' in preset && preset.fxBypass ? preset.fxBypass : undefined)) ?? {
+                                  denoise: false,
+                                  gate: false,
+                                  eq: false,
+                                  comp: false,
+                                  color: false,
+                                  space: false,
+                                },
+                                ...(customPreset?.gate ? { gate: { ...customPreset.gate } } : {}),
+                                ...(customPreset?.sidechain ? { sidechain: { ...customPreset.sidechain } } : {}),
+                                ...('denoiser' in preset && preset.denoiser ? { denoiser: { ...preset.denoiser } } : {}),
+                                fxChain: isRawPreset ? [] : (presetChain ?? []),
+                                fxMix: presetMix ?? 1,
                                 fxAllBypassed: isRawPreset,
                                 reverbSend: preset.reverbSend,
                                 delaySend: preset.delaySend,

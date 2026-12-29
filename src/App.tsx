@@ -1622,15 +1622,19 @@ export default function App() {
         eq: { ...preset.eq },
         comp: { ...preset.comp },
         fx: { ...preset.fx },
-        fxBypass: presetBypass,
+        fxBypass: presetBypass ?? {
+          denoise: false,
+          gate: false,
+          eq: false,
+          comp: false,
+          color: false,
+          space: false,
+        },
         ...(presetGate ? { gate: presetGate } : {}),
         ...(presetSc ? { sidechain: presetSc } : {}),
-        ...(isRawPreset
-          ? { fxChain: [] }
-          : presetChain
-            ? { fxChain: presetChain }
-            : {}),
-        ...(presetMix !== undefined ? { fxMix: presetMix } : {}),
+        ...('denoiser' in preset && preset.denoiser ? { denoiser: { ...preset.denoiser } } : {}),
+        fxChain: isRawPreset ? [] : (presetChain ?? []),
+        fxMix: presetMix ?? 1,
         fxAllBypassed: isRawPreset,
         reverbSend: preset.reverbSend,
         delaySend: preset.delaySend,

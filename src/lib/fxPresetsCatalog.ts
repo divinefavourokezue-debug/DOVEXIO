@@ -372,10 +372,10 @@ function buildPreset(bp: PresetBlueprint, index: number): EnhancedFxPreset {
   const rawThresh = bp.comp.threshold ?? -20;
   const rawRatio = bp.comp.ratio ?? 3.8;
   const comp: TrackComp = {
-    enabled: bp.comp.enabled ?? true,
-    threshold: hasChainComp ? Math.max(-16, rawThresh + 5) : Math.max(-22, rawThresh),
-    ratio: hasChainComp ? Math.max(1.6, Math.min(2.2, rawRatio * 0.48)) : Math.min(4.6, rawRatio),
-    attack: hasChainComp ? Math.max(0.015, bp.comp.attack ?? 0.015) : bp.comp.attack ?? 0.01,
+    enabled: hasChainComp ? false : (bp.comp.enabled ?? true),
+    threshold: Math.max(-22, rawThresh),
+    ratio: Math.min(4.2, rawRatio),
+    attack: bp.comp.attack ?? 0.012,
     release: bp.comp.release ?? 0.15,
   };
 

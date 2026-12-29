@@ -70,6 +70,8 @@ interface TrackNodes {
   chorusLfo: OscillatorNode;
   fxChainIn: GainNode;
   fxChainOut: GainNode;
+  fxChainBypassGain: GainNode;
+  safetyLimiter: DynamicsCompressorNode;
   fxChainHandle: BuiltFxChain | null;
   fxChainSig: string;
   sidechainGain: GainNode;
@@ -854,7 +856,16 @@ class StudioAudioEngine {
 
     const fxChainIn = ctx.createGain();
     const fxChainOut = ctx.createGain();
-    fxChainIn.connect(fxChainOut);
+    const fxChainBypassGain = ctx.createGain();
+    const safetyLimiter = ctx.createDynamicsCompressor();
+    safetyLimiter.threshold.value = -0.5;
+    safetyLimiter.ratio.value = 20;
+    safetyLimiter.knee.value = 0;
+    safetyLimiter.attack.value = 0.001;
+    safetyLimiter.release.value = 0.05;
+
+    fxChainIn.connect(fxChainBypassGain).connect(fxChainOut);
+    fxChainBypassGain.gain.value = 1;
 
     // True zero-latency direct raw voice path vs processed FX bus
     const rawBypassGain = ctx.createGain();
@@ -865,9 +876,9 @@ class StudioAudioEngine {
     // Direct untouched path (skips HPF, denoiser, gate, EQ, comp, drive, chorus, FX chain completely)
     input.connect(rawBypassGain).connect(pan);
 
-    // Center direct vocal -> modular FX DSP chain -> sidechain -> fxBusGain -> pan -> fader
+    // Center direct vocal -> modular FX DSP chain -> safety limiter -> sidechain -> fxBusGain -> pan -> fader
     compTrim.connect(fxChainIn);
-    fxChainOut.connect(sidechainGain).connect(fxBusGain).connect(pan).connect(fader);
+    fxChainOut.connect(safetyLimiter).connect(sidechainGain).connect(fxBusGain).connect(pan).connect(fader);
 
     // Parallel post-comp stereo chorus/doubler (only connected when amount > 0.005 to save real-time CPU)
     chorusHp.connect(chorusDelayL).connect(chorusPanL).connect(chorusWet);
@@ -901,6 +912,8 @@ class StudioAudioEngine {
       chorusLfo,
       fxChainIn,
       fxChainOut,
+      fxChainBypassGain,
+      safetyLimiter,
       fxChainHandle: null,
       fxChainSig: 'BYPASSED',
       sidechainGain,
@@ -1081,16 +1094,9 @@ class StudioAudioEngine {
       );
       if (nextSig !== nodes.fxChainSig && this.ctx) {
         nodes.fxChainSig = nextSig;
-        try {
-          nodes.fxChainIn.disconnect();
-        } catch {
-          // ignore
-        }
-        if (nodes.fxChainHandle) {
-          nodes.fxChainHandle.dispose();
-          nodes.fxChainHandle = null;
-        }
+        const oldHandle = nodes.fxChainHandle;
         const hasChain = !allOff && ((track.fxChain?.some((s) => s.enabled)) || Boolean(activeAutoPitch));
+
         if (hasChain) {
           const built = buildFxDspChain(
             this.ctx,
@@ -1098,11 +1104,39 @@ class StudioAudioEngine {
             track.fxMix ?? 1,
             activeAutoPitch
           );
-          nodes.fxChainIn.connect(built.input);
-          built.output.connect(nodes.fxChainOut);
+          // Zero-crack click-free crossfade: start new chain at gain 0 and ramp smoothly up
+          try {
+            (built.output as GainNode).gain.setValueAtTime(0, now);
+            nodes.fxChainIn.connect(built.input);
+            built.output.connect(nodes.fxChainOut);
+            (built.output as GainNode).gain.setTargetAtTime(1, now + 0.002, 0.005);
+            nodes.fxChainBypassGain.gain.setTargetAtTime(0, now, 0.005);
+          } catch {
+            // fallback direct connection
+            nodes.fxChainIn.connect(built.input);
+            built.output.connect(nodes.fxChainOut);
+          }
           nodes.fxChainHandle = built;
         } else {
-          nodes.fxChainIn.connect(nodes.fxChainOut);
+          // Smoothly crossfade back to clean zero-latency direct bypass
+          nodes.fxChainBypassGain.gain.setTargetAtTime(1, now + 0.002, 0.005);
+          nodes.fxChainHandle = null;
+        }
+
+        // Gracefully fade down and dispose previous chain without audio clicks
+        if (oldHandle) {
+          try {
+            (oldHandle.output as GainNode).gain.setTargetAtTime(0, now, 0.004);
+            setTimeout(() => {
+              try {
+                oldHandle.dispose();
+              } catch {
+                // ignore
+              }
+            }, 45);
+          } catch {
+            oldHandle.dispose();
+          }
         }
       }
       updateBuiltFxChainAutoPitch(
@@ -1627,17 +1661,15 @@ class StudioAudioEngine {
     const fadeInSec = Math.min(durSec * 0.45, beatsToSeconds(audio.fadeIn || 0, bpm));
     const fadeOutSec = Math.min(durSec * 0.45, beatsToSeconds(audio.fadeOut || 0, bpm));
 
-    if (!isInsideOnFirstTick && fadeInSec > 0.01) {
-      clipGain.gain.setValueAtTime(0.0001, startTime);
-      clipGain.gain.linearRampToValueAtTime(targetGain, startTime + fadeInSec);
-    } else {
-      clipGain.gain.setValueAtTime(targetGain, startTime);
-    }
-    if (fadeOutSec > 0.01) {
-      const fadeOutStart = startTime + Math.max(0.01, durSec - fadeOutSec);
-      clipGain.gain.setValueAtTime(targetGain, fadeOutStart);
-      clipGain.gain.linearRampToValueAtTime(0.0001, startTime + durSec);
-    }
+    const effFadeIn = isInsideOnFirstTick ? 0.003 : Math.max(0.003, fadeInSec);
+    const effFadeOut = Math.max(0.003, fadeOutSec);
+
+    clipGain.gain.setValueAtTime(0.0001, startTime);
+    clipGain.gain.linearRampToValueAtTime(targetGain, startTime + effFadeIn);
+
+    const fadeOutStart = startTime + Math.max(effFadeIn, durSec - effFadeOut);
+    clipGain.gain.setValueAtTime(targetGain, fadeOutStart);
+    clipGain.gain.linearRampToValueAtTime(0.0001, startTime + durSec);
 
     src.connect(clipGain).connect(dest);
     src.start(startTime, offsetSec, durSec);

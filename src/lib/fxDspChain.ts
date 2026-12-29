@@ -161,7 +161,7 @@ function getReverbIR(
   size = 0.6
 ): AudioBuffer {
   const sr = ctx.sampleRate;
-  const clampedDecay = Math.max(0.25, Math.min(7.5, decaySec));
+  const clampedDecay = Math.max(0.25, Math.min(3.2, decaySec));
   const key = `${sr}_${variant}_${Math.round(clampedDecay * 10)}_${Math.round(size * 10)}`;
   const cached = irCache.get(key);
   if (cached) return cached;

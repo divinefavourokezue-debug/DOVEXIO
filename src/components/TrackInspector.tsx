@@ -252,17 +252,30 @@ export const TrackInspector: React.FC<TrackInspectorProps> = ({
                     : undefined;
                 const presetMix =
                   'fxMix' in preset && typeof preset.fxMix === 'number' ? preset.fxMix : undefined;
+                const isRawPreset = preset.id === 'vox_raw_clean';
+                const presetBypass = 'fxBypass' in preset && preset.fxBypass ? { ...preset.fxBypass } : undefined;
                 onUpdateTrack(track.id, {
                   eq: { ...preset.eq },
                   comp: { ...preset.comp },
                   fx: { ...preset.fx },
-                  ...(presetChain ? { fxChain: presetChain } : {}),
-                  ...(presetMix !== undefined ? { fxMix: presetMix } : {}),
-                  fxAllBypassed: false,
+                  fxBypass: presetBypass ?? {
+                    denoise: false,
+                    gate: false,
+                    eq: false,
+                    comp: false,
+                    color: false,
+                    space: false,
+                  },
+                  ...('gate' in preset && preset.gate ? { gate: { ...preset.gate } } : {}),
+                  ...('sidechain' in preset && preset.sidechain ? { sidechain: { ...preset.sidechain } } : {}),
+                  ...('denoiser' in preset && preset.denoiser ? { denoiser: { ...preset.denoiser } } : {}),
+                  fxChain: isRawPreset ? [] : (presetChain ?? []),
+                  fxMix: presetMix ?? 1,
+                  fxAllBypassed: isRawPreset,
                   reverbSend: preset.reverbSend,
                   delaySend: preset.delaySend,
                   fxPresetId: preset.id,
-                  fxPresetName: preset.name,
+                  fxPresetName: isRawPreset ? 'Raw Voice' : preset.name,
                   ...(track.type === 'vocal' && preset.vocal
                     ? {
                         vocal: {
