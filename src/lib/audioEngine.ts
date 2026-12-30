@@ -58,6 +58,10 @@ interface TrackNodes {
   hpFilter: BiquadFilterNode;
   trackDenoiser: AudioWorkletNode | null;
   trackGate: AudioWorkletNode | null;
+  denoiserConnected: boolean;
+  gateConnected: boolean;
+  denoiserFailed: boolean;
+  gateFailed: boolean;
   eqLow: BiquadFilterNode;
   eqMid: BiquadFilterNode;
   eqHigh: BiquadFilterNode;
@@ -318,6 +322,8 @@ class StudioAudioEngine {
   private ensureCtxPromise: Promise<AudioContext> | null = null;
   private lifecycleListenersBound = false;
   private rebuiltWorkletContexts = new WeakSet<AudioContext>();
+  private masterDspFailed = false;
+  private disabledWorkletsByCtx = new WeakMap<AudioContext, Set<string>>();
 
   // Scheduler state
   private project: Project | null = null;
@@ -460,10 +466,12 @@ class StudioAudioEngine {
     this.masterMakeup = null;
     this.masterLimiter = null;
     if (this.masterDspWorklet) {
+      this.masterDspWorklet.onprocessorerror = null;
       this.masterDspWorklet.port.onmessage = null;
       safeDisconnect(this.masterDspWorklet);
       this.masterDspWorklet = null;
     }
+    this.masterDspFailed = false;
     this.masterDspReadyPromise = null;
     this.masterOut = null;
     this.reverbInput = null;
@@ -537,60 +545,97 @@ class StudioAudioEngine {
     return this.ensureCtxPromise;
   }
 
+  private getDisabledWorklets(ctx: AudioContext): Set<string> {
+    let set = this.disabledWorkletsByCtx.get(ctx);
+    if (!set) {
+      set = new Set<string>();
+      this.disabledWorkletsByCtx.set(ctx, set);
+    }
+    return set;
+  }
+
+  private fallbackToMasterLimiter(ctx: AudioContext): void {
+    if (this.ctx !== ctx || this.masterDspFailed) return;
+    this.masterDspFailed = true;
+    const broken = this.masterDspWorklet;
+    this.masterDspWorklet = null;
+    if (broken) {
+      broken.onprocessorerror = null;
+      broken.port.onmessage = null;
+      safeDisconnect(broken);
+    }
+    if (this.masterMakeup && this.masterLimiter && this.masterOut) {
+      safeDisconnect(this.masterMakeup, this.masterLimiter);
+      safeDisconnect(this.masterLimiter, this.masterOut);
+      this.masterMakeup.connect(this.masterLimiter).connect(this.masterOut);
+      this.lastMasterParams = {};
+      if (this.project) {
+        this.applyMasterSettings(this.project.master, this.project.bpm);
+      }
+    }
+  }
+
+  private syncTrackInsertRouting(
+    nodes: TrackNodes,
+    needDenoiser: boolean,
+    needGate: boolean
+  ): void {
+    const useDn = needDenoiser && Boolean(nodes.trackDenoiser) && !nodes.denoiserFailed;
+    const useGate = needGate && Boolean(nodes.trackGate) && !nodes.gateFailed;
+    if (useDn === nodes.denoiserConnected && useGate === nodes.gateConnected) {
+      return;
+    }
+    try {
+      safeDisconnect(nodes.hpFilter);
+      if (nodes.trackDenoiser) safeDisconnect(nodes.trackDenoiser);
+      if (nodes.trackGate) safeDisconnect(nodes.trackGate);
+
+      let cursor: AudioNode = nodes.hpFilter;
+      if (useDn && nodes.trackDenoiser) {
+        cursor = cursor.connect(nodes.trackDenoiser);
+      }
+      if (useGate && nodes.trackGate) {
+        cursor = cursor.connect(nodes.trackGate);
+      }
+      cursor.connect(nodes.eqLow);
+
+      nodes.denoiserConnected = useDn;
+      nodes.gateConnected = useGate;
+
+      delete nodes.lastParams['dnOn'];
+      delete nodes.lastParams['dnAmt'];
+      delete nodes.lastParams['dnSens'];
+      delete nodes.lastParams['dnPres'];
+      delete nodes.lastParams['dnRumble'];
+      delete nodes.lastParams['gateOn'];
+      delete nodes.lastParams['gateThr'];
+      delete nodes.lastParams['gateRel'];
+    } catch {
+      // Ignore if graph already disposed
+    }
+  }
+
   private ensureTrackWorkletsAttached(workletsReady = false): void {
     if (!this.ctx || this.ctx.state === 'closed') return;
+    const disabled = this.getDisabledWorklets(this.ctx);
     for (const nodes of this.trackNodes.values()) {
-      let changed = false;
-      if (!nodes.trackDenoiser) {
-        const dnNode = createDenoiserWorkletNodeSync(this.ctx);
+      if (!nodes.trackDenoiser && !nodes.denoiserFailed && !disabled.has('denoiser')) {
+        const dnNode = createDenoiserWorkletNodeSync(this.ctx, () => {
+          nodes.denoiserFailed = true;
+          this.syncTrackInsertRouting(nodes, false, nodes.gateConnected);
+        });
         if (dnNode) {
           nodes.trackDenoiser = dnNode;
-          changed = true;
         }
       }
-      if (!nodes.trackGate) {
-        const gateNode = createTrackGateWorkletNodeSync(this.ctx);
+      if (!nodes.trackGate && !nodes.gateFailed && !disabled.has('gate')) {
+        const gateNode = createTrackGateWorkletNodeSync(this.ctx, () => {
+          nodes.gateFailed = true;
+          this.syncTrackInsertRouting(nodes, nodes.denoiserConnected, false);
+        });
         if (gateNode) {
           nodes.trackGate = gateNode;
-          changed = true;
         }
-      }
-      if (!changed) continue;
-      try {
-        nodes.hpFilter.disconnect();
-        if (nodes.trackDenoiser) {
-          try {
-            nodes.trackDenoiser.disconnect();
-          } catch {
-            // ignore
-          }
-        }
-        if (nodes.trackGate) {
-          try {
-            nodes.trackGate.disconnect();
-          } catch {
-            // ignore
-          }
-        }
-        let cursor: AudioNode = nodes.hpFilter;
-        if (nodes.trackDenoiser) {
-          cursor = cursor.connect(nodes.trackDenoiser);
-        }
-        if (nodes.trackGate) {
-          cursor = cursor.connect(nodes.trackGate);
-        }
-        cursor.connect(nodes.eqLow);
-        // Ensure denoiser/gate worklet parameters get pushed right after attaching
-        delete nodes.lastParams['dnOn'];
-        delete nodes.lastParams['dnAmt'];
-        delete nodes.lastParams['dnSens'];
-        delete nodes.lastParams['dnPres'];
-        delete nodes.lastParams['dnRumble'];
-        delete nodes.lastParams['gateOn'];
-        delete nodes.lastParams['gateThr'];
-        delete nodes.lastParams['gateRel'];
-      } catch {
-        // Ignore if graph already modified
       }
     }
 
@@ -601,9 +646,14 @@ class StudioAudioEngine {
         for (const track of this.project.tracks) {
           const nodes = this.trackNodes.get(track.id);
           if (!nodes || !nodes.fxChainHandle || track.fxAllBypassed) continue;
-          const needsAutoPitch = Boolean(track.vocal?.pitchCorrectEnabled);
+          const needsAutoPitch = Boolean(track.vocal?.pitchCorrectEnabled) && !disabled.has('autopitch');
           const needsSlotWorklet = Boolean(
-            track.fxChain?.some((s) => s.enabled && (s.effectId === 'denoiser' || s.effectId === 'deesser'))
+            track.fxChain?.some(
+              (s) =>
+                s.enabled &&
+                ((s.effectId === 'denoiser' && !disabled.has('denoiser')) ||
+                  (s.effectId === 'deesser' && !disabled.has('deesser')))
+            )
           );
           if ((needsAutoPitch && !nodes.fxChainHandle.autoPitchNode) || needsSlotWorklet) {
             nodes.fxChainSig = '';
@@ -797,13 +847,28 @@ class StudioAudioEngine {
       .connect(this.masterLimiter)
       .connect(this.masterOut);
 
-    // Upgrade master finalizer asynchronously and await it in ensureContext() so it NEVER hot-swaps mid-recording
-    this.masterDspReadyPromise = createMasterDspWorkletNode(ctx, (grDb) => {
-      this.masterGrDb = grDb;
-    })
+    // Upgrade master finalizer asynchronously with automatic fallback back to native masterLimiter on any error
+    this.masterDspFailed = false;
+    this.masterDspReadyPromise = createMasterDspWorkletNode(
+      ctx,
+      (grDb) => {
+        this.masterGrDb = grDb;
+      },
+      () => {
+        this.fallbackToMasterLimiter(ctx);
+      }
+    )
       .then((node) => {
-        if (this.ctx !== ctx || !node || !this.masterMakeup || !this.masterLimiter || !this.masterOut) {
+        if (
+          this.ctx !== ctx ||
+          this.masterDspFailed ||
+          !node ||
+          !this.masterMakeup ||
+          !this.masterLimiter ||
+          !this.masterOut
+        ) {
           if (node) {
+            node.onprocessorerror = null;
             node.port.onmessage = null;
             safeDisconnect(node);
           }
@@ -992,8 +1057,25 @@ class StudioAudioEngine {
     hpFilter.type = 'highpass';
     hpFilter.Q.value = 0.7;
 
-    const trackDenoiser = createDenoiserWorkletNodeSync(ctx);
-    const trackGate = createTrackGateWorkletNodeSync(ctx);
+    const disabled = this.getDisabledWorklets(ctx);
+    const trackDenoiser = disabled.has('denoiser')
+      ? null
+      : createDenoiserWorkletNodeSync(ctx, () => {
+          const n = this.trackNodes.get(track.id);
+          if (n) {
+            n.denoiserFailed = true;
+            this.syncTrackInsertRouting(n, false, n.gateConnected);
+          }
+        });
+    const trackGate = disabled.has('gate')
+      ? null
+      : createTrackGateWorkletNodeSync(ctx, () => {
+          const n = this.trackNodes.get(track.id);
+          if (n) {
+            n.gateFailed = true;
+            this.syncTrackInsertRouting(n, n.denoiserConnected, false);
+          }
+        });
 
     const eqLow = ctx.createBiquadFilter();
     eqLow.type = 'lowshelf';
@@ -1069,14 +1151,10 @@ class StudioAudioEngine {
     analyser.fftSize = 512;
     const dataArray = new Float32Array(analyser.fftSize);
 
-    let preCursor: AudioNode = input.connect(hpFilter);
-    if (trackDenoiser) {
-      preCursor = preCursor.connect(trackDenoiser);
-    }
-    if (trackGate) {
-      preCursor = preCursor.connect(trackGate);
-    }
-    preCursor
+    // Start with pure native Web Audio bypass (hpFilter -> eqLow).
+    // trackDenoiser and trackGate are spliced in ONLY when actually enabled on this track!
+    input
+      .connect(hpFilter)
       .connect(eqLow)
       .connect(eqMid)
       .connect(eqHigh)
@@ -1127,6 +1205,10 @@ class StudioAudioEngine {
       hpFilter,
       trackDenoiser,
       trackGate,
+      denoiserConnected: false,
+      gateConnected: false,
+      denoiserFailed: false,
+      gateFailed: false,
       eqLow,
       eqMid,
       eqHigh,
@@ -1188,8 +1270,8 @@ class StudioAudioEngine {
       return;
     }
 
-    // Cap concurrent fading chains so rapid preset scrubbing never piles up DSP load
-    while (nodes.fadingOutHandles.size >= 2) {
+    // Cap to 1 fading chain so rapid preset switching never stacks multiple heavy graphs live
+    while (nodes.fadingOutHandles.size >= 1) {
       const oldest = nodes.fadingOutHandles.values().next().value;
       if (!oldest) break;
       window.clearTimeout(oldest.timer);
@@ -1200,7 +1282,7 @@ class StudioAudioEngine {
     }
 
     const now = this.ctx.currentTime;
-    smoothRampTo(handle.output.gain, 0, now, 0.014);
+    smoothRampTo(handle.output.gain, 0, now, 0.012);
     const entry: FadingFxChainEntry = {
       handle,
       timer: 0,
@@ -1208,7 +1290,7 @@ class StudioAudioEngine {
     entry.timer = window.setTimeout(() => {
       nodes.fadingOutHandles.delete(entry);
       finalize();
-    }, 45);
+    }, 28);
     nodes.fadingOutHandles.add(entry);
   }
 
@@ -1238,9 +1320,11 @@ class StudioAudioEngine {
       // ignore if already stopped
     }
     if (nodes.trackDenoiser) {
+      nodes.trackDenoiser.onprocessorerror = null;
       nodes.trackDenoiser.port.onmessage = null;
     }
     if (nodes.trackGate) {
+      nodes.trackGate.onprocessorerror = null;
       nodes.trackGate.port.onmessage = null;
     }
 
@@ -1336,15 +1420,18 @@ class StudioAudioEngine {
               strength: Math.max(0.62, track.vocal.pitchMix ?? 0.88),
             })
           : undefined;
-      const hasActiveChain =
-        !allOff && (Boolean(track.fxChain?.some((s) => s.enabled)) || Boolean(activeAutoPitch));
       const hasDynamicDeEsser =
         !allOff && Boolean(track.fxChain?.some((s) => s.enabled && s.effectId === 'deesser'));
 
-      if (nodes.trackDenoiser) {
+      const dn = track.denoiser;
+      const dnEnabled = !denoiseOff && Boolean(dn?.enabled) && !nodes.denoiserFailed;
+      const gateEnabled = !gateOff && Boolean(track.gate?.enabled) && !nodes.gateFailed;
+
+      // Physically splice denoiser / gate worklets in series ONLY when explicitly enabled
+      this.syncTrackInsertRouting(nodes, dnEnabled, gateEnabled);
+
+      if (nodes.trackDenoiser && nodes.denoiserConnected) {
         const dp = nodes.trackDenoiser.parameters;
-        const dn = track.denoiser;
-        const dnEnabled = !denoiseOff && Boolean(dn?.enabled);
         setParamValueIfChanged(dp.get('denoiseEnabled'), lp, 'dnOn', dnEnabled ? 1 : 0, now);
         setParamTargetIfChanged(dp.get('amount'), lp, 'dnAmt', dn?.amount ?? 0.65, now, 0.02);
         setParamTargetIfChanged(dp.get('sensitivity'), lp, 'dnSens', dn?.sensitivity ?? 0.55, now, 0.02);
@@ -1352,15 +1439,10 @@ class StudioAudioEngine {
         setParamValueIfChanged(dp.get('rumbleCut'), lp, 'dnRumble', dn?.rumbleCut === false ? 0 : 1, now);
       }
 
-      if (nodes.trackGate) {
+      if (nodes.trackGate && nodes.gateConnected) {
         const gp = nodes.trackGate.parameters;
-        // Auto-engage gentle hiss-floor cleanup on vocal FX presets (Raw Voice stays 100% bypassed)
-        const autoVocalClean = track.type === 'vocal' && hasActiveChain && !track.fxBypass?.gate;
-        const gateEnabled = !gateOff && (Boolean(track.gate?.enabled) || autoVocalClean);
-        const gateThresh =
-          track.gate?.enabled ? (track.gate.thresholdDb ?? -52) : -52;
-        const gateRel =
-          track.gate?.enabled ? (track.gate.releaseMs ?? 220) : 220;
+        const gateThresh = track.gate?.thresholdDb ?? -52;
+        const gateRel = track.gate?.releaseMs ?? 220;
         setParamValueIfChanged(gp.get('gateEnabled'), lp, 'gateOn', gateEnabled ? 1 : 0, now);
         setParamTargetIfChanged(gp.get('gateThresholdDb'), lp, 'gateThr', gateThresh, now, 0.02);
         setParamTargetIfChanged(gp.get('gateReleaseMs'), lp, 'gateRel', gateRel, now, 0.02);
@@ -1448,11 +1530,29 @@ class StudioAudioEngine {
         const isRunning = this.ctx.state === 'running';
 
         if (hasChain) {
+          const ctxRef = this.ctx;
+          const disabledWorklets = this.getDisabledWorklets(ctxRef);
           const built = buildFxDspChain(
-            this.ctx,
+            ctxRef,
             track.fxChain,
             track.fxMix ?? 1,
-            activeAutoPitch
+            activeAutoPitch,
+            {
+              disabledWorklets,
+              onWorkletError: (kind) => {
+                if (this.ctx !== ctxRef || this.trackNodes.get(track.id) !== nodes) return;
+                disabledWorklets.add(kind);
+                try {
+                  nodes.fxChainBypassGain.gain.setValueAtTime(1, ctxRef.currentTime);
+                } catch {
+                  // ignore
+                }
+                nodes.fxChainSig = '';
+                if (this.project) {
+                  this.syncProject(this.project);
+                }
+              },
+            }
           );
           if (isRunning) {
             built.output.gain.setValueAtTime(0, now);
@@ -2225,9 +2325,29 @@ class StudioAudioEngine {
     // Attach real-time AudioWorklet processor for zero-jank Noise Gate + Live AutoPitch
     const rootKey = this.project?.rootKey ?? 'C';
     const scale = this.project?.scale ?? 'minor';
-    const liveWorklet = await createLiveVocalWorkletNode(ctx, rootKey, scale, (open) => {
-      this.liveGateOpen = open;
-    });
+    const liveWorklet = await createLiveVocalWorkletNode(
+      ctx,
+      rootKey,
+      scale,
+      (open) => {
+        this.liveGateOpen = open;
+      },
+      () => {
+        if (this.ctx !== ctx || this.micStream !== stream || !this.micSource || !this.micMonitorGain) return;
+        const broken = this.micWorklet;
+        this.micWorklet = null;
+        if (broken) {
+          broken.onprocessorerror = null;
+          broken.port.onmessage = null;
+          safeDisconnect(broken);
+        }
+        try {
+          this.micSource.connect(this.micMonitorGain);
+        } catch {
+          // ignore
+        }
+      }
+    );
     if (this.ctx !== ctx || (ctx.state as AudioContextState) === 'closed' || this.micStream !== stream) {
       if (liveWorklet) {
         liveWorklet.port.onmessage = null;

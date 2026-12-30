@@ -48,17 +48,40 @@ class StemlineMasterProcessor extends AudioWorkletProcessor {
     this.atkCoeff = Math.exp(-1 / Math.max(1, this.sr * 0.001));
     this.fastRelCoeff = Math.exp(-1 / Math.max(1, this.sr * 0.038));
     this.slowRelCoeff = Math.exp(-1 / Math.max(1, this.sr * 0.115));
+    this.failed = false;
+  }
+
+  passThrough(inputs, outputs) {
+    const input = inputs && inputs[0];
+    const output = outputs && outputs[0];
+    if (!output || output.length === 0) return true;
+    const outL = output[0];
+    const outR = output[1] || null;
+    if (!input || input.length === 0 || !input[0]) {
+      outL.fill(0);
+      if (outR) outR.fill(0);
+      return true;
+    }
+    outL.set(input[0]);
+    if (outR && outR !== outL) {
+      outR.set(input[1] || input[0]);
+    }
+    return true;
   }
 
   process(inputs, outputs, parameters) {
-    const input = inputs[0];
-    const output = outputs[0];
-    if (!output || output.length === 0) return true;
+    if (this.failed) {
+      return this.passThrough(inputs, outputs);
+    }
+    try {
+      const input = inputs[0];
+      const output = outputs[0];
+      if (!output || output.length === 0) return true;
 
-    const outL = output[0];
-    const outR = output[1] || output[0];
-    const inL = input && input[0] ? input[0] : null;
-    const inR = input && input[1] ? input[1] : inL;
+      const outL = output[0];
+      const outR = output[1] || output[0];
+      const inL = input && input[0] ? input[0] : null;
+      const inR = input && input[1] ? input[1] : inL;
 
     const width = parameters.stereoWidth[0];
     const subMono = parameters.subMono[0] >= 0.5;
@@ -170,13 +193,24 @@ class StemlineMasterProcessor extends AudioWorkletProcessor {
     if (minG < this.minGainInBlock) this.minGainInBlock = minG;
 
     this.reportCounter += len;
-    if (this.reportCounter >= 2048) {
-      const grDb = this.minGainInBlock < 0.999 ? Math.max(-24, 20 * Math.log10(this.minGainInBlock)) : 0;
-      this.port.postMessage({ grDb });
-      this.minGainInBlock = 1.0;
-      this.reportCounter = 0;
+      if (this.reportCounter >= 2048) {
+        const grDb = this.minGainInBlock < 0.999 ? Math.max(-24, 20 * Math.log10(this.minGainInBlock)) : 0;
+        this.port.postMessage({ grDb });
+        this.minGainInBlock = 1.0;
+        this.reportCounter = 0;
+      }
+      return true;
+    } catch {
+      if (!this.failed) {
+        this.failed = true;
+        try {
+          this.port.postMessage({ error: true });
+        } catch {
+          // ignore
+        }
+      }
+      return this.passThrough(inputs, outputs);
     }
-    return true;
   }
 }
 registerProcessor('stemline-master-processor', StemlineMasterProcessor);
@@ -192,7 +226,8 @@ function getWorkletBlobUrl(): string {
 
 export async function createMasterDspWorkletNode(
   ctx: AudioContext,
-  onGainReduction?: (grDb: number) => void
+  onGainReduction?: (grDb: number) => void,
+  onProcessorError?: () => void
 ): Promise<AudioWorkletNode | null> {
   if (typeof AudioWorkletNode === 'undefined' || !ctx.audioWorklet || ctx.state === 'closed') {
     return null;
@@ -222,13 +257,22 @@ export async function createMasterDspWorkletNode(
       numberOfOutputs: 1,
       outputChannelCount: [2],
     });
-    if (onGainReduction) {
-      node.port.onmessage = (ev: MessageEvent<{ grDb?: number }>) => {
-        if (typeof ev.data?.grDb === 'number') {
-          onGainReduction(ev.data.grDb);
-        }
-      };
-    }
+    let errorReported = false;
+    const notifyError = () => {
+      if (errorReported) return;
+      errorReported = true;
+      if (onProcessorError) onProcessorError();
+    };
+    node.onprocessorerror = () => notifyError();
+    node.port.onmessage = (ev: MessageEvent<{ grDb?: number; error?: boolean }>) => {
+      if (ev.data?.error) {
+        notifyError();
+        return;
+      }
+      if (onGainReduction && typeof ev.data?.grDb === 'number') {
+        onGainReduction(ev.data.grDb);
+      }
+    };
     return node;
   } catch {
     return null;

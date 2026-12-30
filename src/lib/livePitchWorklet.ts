@@ -15,6 +15,24 @@ import { RootKey, ScaleType } from '../types/studio';
 import { getScalePitchClasses } from './musicTheory';
 
 const WORKLET_PROCESSOR_CODE = /* js */ `
+function passDryBlock(inputs, outputs) {
+  const input = inputs && inputs[0];
+  const output = outputs && outputs[0];
+  if (!output || output.length === 0 || !output[0]) return true;
+  const outL = output[0];
+  const outR = output[1] || null;
+  if (!input || input.length === 0 || !input[0]) {
+    outL.fill(0);
+    if (outR) outR.fill(0);
+    return true;
+  }
+  outL.set(input[0]);
+  if (outR && outR !== outL) {
+    outR.set(input[1] || input[0]);
+  }
+  return true;
+}
+
 function yinDetect(buf, dsSr, maxLag, cmnd) {
   const len = buf.length;
   let rmsSq = 0;
@@ -204,6 +222,7 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
       this.hannTab[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / 2048));
     }
 
+    this.failed = false;
     this.port.onmessage = (ev) => {
       if (ev.data && Array.isArray(ev.data.scaleClasses) && ev.data.scaleClasses.length > 0) {
         this.scaleClasses = ev.data.scaleClasses;
@@ -240,14 +259,16 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
   }
 
   process(inputs, outputs, parameters) {
-    const input = inputs[0];
-    const output = outputs[0];
-    if (!input || input.length === 0 || !output || output.length === 0) return true;
+    if (this.failed) return passDryBlock(inputs, outputs);
+    try {
+      const input = inputs[0];
+      const output = outputs[0];
+      if (!input || input.length === 0 || !input[0] || !output || output.length === 0 || !output[0]) return true;
 
-    const inCh = input[0];
-    const outL = output[0];
-    const outR = output[1] || null;
-    const blockLen = inCh.length;
+      const inCh = input[0];
+      const outL = output[0];
+      const outR = output[1] || null;
+      const blockLen = inCh.length;
 
     const gateEnabled = parameters.gateEnabled[0] >= 0.5;
     const pitchEnabled = parameters.pitchEnabled[0] >= 0.5;
@@ -478,7 +499,14 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
       }
     }
 
-    return true;
+      return true;
+    } catch {
+      if (!this.failed) {
+        this.failed = true;
+        try { this.port.postMessage({ processorError: true }); } catch { /* ignore */ }
+      }
+      return passDryBlock(inputs, outputs);
+    }
   }
 }
 
@@ -551,6 +579,7 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
     this.harmHpY = 0;
     this.harmHpAlpha = Math.exp((-2 * Math.PI * 210) / sampleRate);
 
+    this.failed = false;
     this.port.onmessage = (ev) => {
       if (ev.data && Array.isArray(ev.data.scaleClasses) && ev.data.scaleClasses.length > 0) {
         this.scaleClasses = ev.data.scaleClasses;
@@ -586,56 +615,79 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
   }
 
   process(inputs, outputs, parameters) {
-    const input = inputs[0];
-    const output = outputs[0];
-    if (!input || input.length === 0 || !input[0] || !output || output.length === 0 || !output[0]) return true;
+    if (this.failed) return passDryBlock(inputs, outputs);
+    try {
+      const input = inputs[0];
+      const output = outputs[0];
+      if (!input || input.length === 0 || !input[0] || !output || output.length === 0 || !output[0]) return true;
 
-    const inL = input[0];
-    const inR = input[1] || inL;
-    const outL = output[0];
-    const outR = output[1] || output[0];
-    const blockLen = inL.length;
+      const inL = input[0];
+      const hasStereoIn = Boolean(input[1] && input[1] !== inL);
+      const inR = hasStereoIn ? input[1] : inL;
+      const outL = output[0];
+      const outR = output[1] || output[0];
+      const blockLen = inL.length;
 
-    const enabled = parameters.enabled[0] >= 0.5;
-    if (!enabled) {
-      outL.set(inL);
-      if (outR !== outL) outR.set(inR);
-      return true;
-    }
+      const enabled = parameters.enabled[0] >= 0.5;
+      if (!enabled) {
+        outL.set(inL);
+        if (outR !== outL) outR.set(inR);
+        return true;
+      }
 
-    const strength = parameters.strength[0];
-    const retuneSpeed = parameters.retuneSpeed[0];
-    const wetDry = parameters.wetDry[0];
-    const pitchShiftSemis = parameters.pitchShiftSemis[0];
-    const harmLevel = parameters.harmonyLevel[0];
-    const harmInterval = parameters.harmonyInterval[0];
-    const detuneCents = parameters.doubleDetuneCents[0];
+      const strength = parameters.strength[0];
+      const retuneSpeed = parameters.retuneSpeed[0];
+      const wetDry = parameters.wetDry[0];
+      const pitchShiftSemis = parameters.pitchShiftSemis[0];
+      const harmLevel = parameters.harmonyLevel[0];
+      const harmInterval = parameters.harmonyInterval[0];
+      const detuneCents = parameters.doubleDetuneCents[0];
 
-    if (retuneSpeed !== this.cachedRetuneSpeed) {
-      this.cachedRetuneSpeed = retuneSpeed;
-      const s = Math.max(0, Math.min(1, retuneSpeed));
-      const tauSec = 0.0035 + Math.pow(s, 1.65) * 0.0845;
-      this.cachedRatioCoeff = Math.exp(-1 / Math.max(1, sampleRate * tauSec));
-    }
+      const effCorrStrength = Math.max(0, Math.min(1, strength * wetDry));
+      const useHarm = harmLevel > 0.015;
+      const hasTranspose = Math.abs(pitchShiftSemis) > 0.05;
 
-    const ratioCoeff = this.cachedRatioCoeff;
-    const envCoeff = this.envCoeff;
-    const engageAlpha = this.engageAlpha;
-    const hann = this.hannTab;
-    const effCorrStrength = Math.max(0, Math.min(1, strength * wetDry));
-    const transposeRatio = Math.abs(pitchShiftSemis) > 0.05 ? Math.pow(2, (pitchShiftSemis * wetDry) / 12) : 1.0;
+      // Zero-CPU fast pass-through when correction, transpose, and harmony are all off
+      // (still writes ringL/ringR so re-engaging mid-phrase has zero silence gap)
+      if (effCorrStrength <= 0.005 && !hasTranspose && !useHarm) {
+        let wp = this.writePos;
+        const mask = this.ringMask;
+        for (let i = 0; i < blockLen; i++) {
+          const sL = Number.isFinite(inL[i]) ? inL[i] : 0;
+          const sR = hasStereoIn ? (Number.isFinite(inR[i]) ? inR[i] : 0) : sL;
+          this.ringL[wp] = sL;
+          this.ringR[wp] = sR;
+          outL[i] = sL;
+          if (outR !== outL) outR[i] = sR;
+          wp = (wp + 1) & mask;
+        }
+        this.writePos = wp;
+        return true;
+      }
 
-    // Stereo harmony ratios: when harmonyInterval === 0 (Duet/Ocean), create plush ±detune stereo doubles;
-    // otherwise pitch-shift smoothly to the harmony interval with subtle stereo spread
-    const useHarm = harmLevel > 0.015;
-    const harmRatioL =
-      Math.abs(harmInterval) < 0.25
-        ? Math.pow(2, -detuneCents / 1200)
-        : Math.pow(2, (harmInterval - 0.07) / 12);
-    const harmRatioR =
-      Math.abs(harmInterval) < 0.25
-        ? Math.pow(2, detuneCents / 1200)
-        : Math.pow(2, (harmInterval + 0.07) / 12);
+      if (retuneSpeed !== this.cachedRetuneSpeed) {
+        this.cachedRetuneSpeed = retuneSpeed;
+        const s = Math.max(0, Math.min(1, retuneSpeed));
+        const tauSec = 0.0035 + Math.pow(s, 1.65) * 0.0845;
+        this.cachedRatioCoeff = Math.exp(-1 / Math.max(1, sampleRate * tauSec));
+      }
+
+      const ratioCoeff = this.cachedRatioCoeff;
+      const envCoeff = this.envCoeff;
+      const engageAlpha = this.engageAlpha;
+      const hann = this.hannTab;
+      const transposeRatio = hasTranspose ? Math.pow(2, (pitchShiftSemis * wetDry) / 12) : 1.0;
+
+      // Stereo harmony ratios: when harmonyInterval === 0 (Duet/Ocean), create plush ±detune stereo doubles;
+      // otherwise pitch-shift smoothly to the harmony interval with subtle stereo spread
+      const harmRatioL =
+        Math.abs(harmInterval) < 0.25
+          ? Math.pow(2, -detuneCents / 1200)
+          : Math.pow(2, (harmInterval - 0.07) / 12);
+      const harmRatioR =
+        Math.abs(harmInterval) < 0.25
+          ? Math.pow(2, detuneCents / 1200)
+          : Math.pow(2, (harmInterval + 0.07) / 12);
 
     for (let i = 0; i < blockLen; i++) {
       let sL = inL[i];
@@ -654,7 +706,7 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
       if (this.detectIdx >= this.detectSize) this.detectIdx = 0;
       this.detectHop++;
 
-      if (this.detectHop >= 512) {
+      if (this.detectHop >= 768) {
         this.detectHop = 0;
         if (this.envRms >= 0.0125) {
           const dSize = this.detectSize;
@@ -756,12 +808,15 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
         const wetL =
           readRingCubicBuf(this.ringL, this.ringMask, r1) * w1 +
           readRingCubicBuf(this.ringL, this.ringMask, r2) * w2;
-        const wetR =
-          readRingCubicBuf(this.ringR, this.ringMask, r1) * w1 +
-          readRingCubicBuf(this.ringR, this.ringMask, r2) * w2;
+        const wetR = hasStereoIn
+          ? readRingCubicBuf(this.ringR, this.ringMask, r1) * w1 +
+            readRingCubicBuf(this.ringR, this.ringMask, r2) * w2
+          : wetL;
 
         outLeadL = dryL * (1 - this.shiftEngage) + wetL * this.shiftEngage;
-        outLeadR = dryR * (1 - this.shiftEngage) + wetR * this.shiftEngage;
+        outLeadR = hasStereoIn
+          ? dryR * (1 - this.shiftEngage) + wetR * this.shiftEngage
+          : outLeadL;
       }
 
       if (useHarm && this.harmEngage > 0.002) {
@@ -813,7 +868,14 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
       if (outR !== outL) outR[i] = outLeadR;
     }
 
-    return true;
+      return true;
+    } catch {
+      if (!this.failed) {
+        this.failed = true;
+        try { this.port.postMessage({ processorError: true }); } catch { /* ignore */ }
+      }
+      return passDryBlock(inputs, outputs);
+    }
   }
 }
 
@@ -842,12 +904,15 @@ class StemlineDynamicDeEsserProcessor extends AudioWorkletProcessor {
     this.atkCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.0018));
     this.relCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.045));
     this.bodyCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.015));
+    this.failed = false;
   }
 
   process(inputs, outputs, parameters) {
-    const input = inputs[0];
-    const output = outputs[0];
-    if (!input || input.length === 0 || !input[0] || !output || output.length === 0 || !output[0]) return true;
+    if (this.failed) return passDryBlock(inputs, outputs);
+    try {
+      const input = inputs[0];
+      const output = outputs[0];
+      if (!input || input.length === 0 || !input[0] || !output || output.length === 0 || !output[0]) return true;
 
     const freq = parameters.frequency[0];
     const reductionDb = parameters.reduction[0];
@@ -927,7 +992,14 @@ class StemlineDynamicDeEsserProcessor extends AudioWorkletProcessor {
     if (!Number.isFinite(this.bodyEnv)) this.bodyEnv = 0;
     if (!Number.isFinite(this.gainSmooth)) this.gainSmooth = 1.0;
 
-    return true;
+      return true;
+    } catch {
+      if (!this.failed) {
+        this.failed = true;
+        try { this.port.postMessage({ processorError: true }); } catch { /* ignore */ }
+      }
+      return passDryBlock(inputs, outputs);
+    }
   }
 }
 
@@ -954,12 +1026,15 @@ class StemlineTrackGateProcessor extends AudioWorkletProcessor {
     this.cachedCloseLin = 0.00125;
     this.cachedReleaseMs = null;
     this.cachedReleaseCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.22));
+    this.failed = false;
   }
 
   process(inputs, outputs, parameters) {
-    const input = inputs[0];
-    const output = outputs[0];
-    if (!input || input.length === 0 || !input[0] || !output || output.length === 0 || !output[0]) return true;
+    if (this.failed) return passDryBlock(inputs, outputs);
+    try {
+      const input = inputs[0];
+      const output = outputs[0];
+      if (!input || input.length === 0 || !input[0] || !output || output.length === 0 || !output[0]) return true;
 
     const gateEnabled = parameters.gateEnabled[0] >= 0.5;
     const chCount = Math.min(input.length, output.length);
@@ -1034,7 +1109,14 @@ class StemlineTrackGateProcessor extends AudioWorkletProcessor {
       if (outR) outR[i] = inR ? sR * this.gateGain : outL[i];
     }
 
-    return true;
+      return true;
+    } catch {
+      if (!this.failed) {
+        this.failed = true;
+        try { this.port.postMessage({ processorError: true }); } catch { /* ignore */ }
+      }
+      return passDryBlock(inputs, outputs);
+    }
   }
 }
 
@@ -1109,8 +1191,8 @@ class StemlineDenoiserProcessor extends AudioWorkletProcessor {
     this.imR = new Float32Array(this.fftSize);
 
     this.framePow = new Float32Array(this.numBins);
-    this.noisePsd = new Float32Array(this.numBins).fill(1e-6);
-    this.minTrack = new Float32Array(this.numBins).fill(1e-6);
+    this.noisePsd = new Float32Array(this.numBins).fill(1e-8);
+    this.minTrack = new Float32Array(this.numBins).fill(1e-8);
     this.subMin = new Float32Array(this.numBins).fill(1e9);
     this.prevCleanPow = new Float32Array(this.numBins);
     this.instGain = new Float32Array(this.numBins).fill(1);
@@ -1118,9 +1200,10 @@ class StemlineDenoiserProcessor extends AudioWorkletProcessor {
     this.smoothGain = new Float32Array(this.numBins).fill(1);
 
     this.minFramesCounter = 0;
-    this.minFramesPeriod = Math.max(16, Math.floor((0.4 * sampleRate) / this.hopSize));
+    this.minFramesPeriod = Math.max(24, Math.floor((0.5 * sampleRate) / this.hopSize));
     this.prevSpeechEnergy = 0;
     this.warmupFrames = 0;
+    this.failed = false;
 
     this.vocalLowBin = Math.max(1, Math.floor((140 * this.fftSize) / sampleRate));
     this.vocalHighBin = Math.min(this.numBins - 1, Math.floor((4500 * this.fftSize) / sampleRate));
@@ -1232,46 +1315,39 @@ class StemlineDenoiserProcessor extends AudioWorkletProcessor {
     const speechNoiseRatio = speechBandEnergy / (noiseAvgPow + 1e-11);
     const likelySpeech = speechNoiseRatio > 3.2;
 
-    if (isActiveAudio) {
-      this.warmupFrames++;
+    // Never learn loud vocal frames as background noise! Only track genuinely quiet room-noise frames.
+    // Thresholds are calibrated for unnormalized 512-pt sine-windowed FFT power (Parseval: avgBinPow ≈ 256 * rms²):
+    //   -42 dBFS hiss  => avgBinPow ≈ 0.016
+    //   -16 dBFS vocal => avgBinPow ≈ 6.4
+    // Note: checking avgBinPow < 0.02 also breaks the bootstrap deadlock when noisePsd starts at 1e-8.
+    const isQuietNoiseCandidate = avgBinPow < 0.02 || (avgBinPow < 0.06 && !likelySpeech);
+    this.warmupFrames++;
+    if (isQuietNoiseCandidate) {
       for (let k = 0; k < numBins; k++) {
         const p = framePow[k];
         if (p < this.subMin[k]) this.subMin[k] = p;
+        const coeff = p < this.noisePsd[k] ? 0.16 : 0.08;
+        this.noisePsd[k] = Math.min(0.05, Math.max(1e-10, (1 - coeff) * this.noisePsd[k] + coeff * p));
       }
-
-      if (this.warmupFrames <= 8) {
-        const rate = 1 / this.warmupFrames;
-        for (let k = 0; k < numBins; k++) {
-          this.noisePsd[k] = (1 - rate) * this.noisePsd[k] + rate * framePow[k];
-          this.minTrack[k] = this.noisePsd[k];
-        }
-      } else if (!likelySpeech) {
-        // Gentle tracking of quiet pauses
-        for (let k = 0; k < numBins; k++) {
-          const p = framePow[k];
-          const coeff = p < this.noisePsd[k] ? 0.14 : 0.035;
-          this.noisePsd[k] = (1 - coeff) * this.noisePsd[k] + coeff * p;
-        }
-      } else {
-        // Even during vocal sustain, slowly drift down if energy drops below tracked floor
-        for (let k = 0; k < numBins; k++) {
-          if (framePow[k] < this.noisePsd[k]) {
-            this.noisePsd[k] = 0.85 * this.noisePsd[k] + 0.15 * framePow[k];
-          }
+    } else {
+      // During active singing/speech, only let the tracked noise floor drift DOWN if energy falls below it
+      for (let k = 0; k < numBins; k++) {
+        if (framePow[k] < this.noisePsd[k]) {
+          this.noisePsd[k] = Math.max(1e-10, 0.85 * this.noisePsd[k] + 0.15 * framePow[k]);
         }
       }
+    }
 
-      this.minFramesCounter++;
-      if (this.minFramesCounter >= this.minFramesPeriod) {
-        this.minFramesCounter = 0;
-        for (let k = 0; k < numBins; k++) {
-          if (this.subMin[k] < 1e8) {
-            this.minTrack[k] = 0.65 * this.minTrack[k] + 0.35 * this.subMin[k];
-            const minFloor = this.minTrack[k] * 1.45;
-            this.noisePsd[k] = Math.max(1e-11, 0.72 * this.noisePsd[k] + 0.28 * minFloor);
-          }
-          this.subMin[k] = 1e9;
+    this.minFramesCounter++;
+    if (this.minFramesCounter >= this.minFramesPeriod) {
+      this.minFramesCounter = 0;
+      for (let k = 0; k < numBins; k++) {
+        if (this.subMin[k] < 1e8) {
+          this.minTrack[k] = Math.min(0.05, 0.65 * this.minTrack[k] + 0.35 * this.subMin[k]);
+          const minFloor = Math.min(0.05, this.minTrack[k] * 1.25);
+          this.noisePsd[k] = Math.max(1e-10, 0.72 * this.noisePsd[k] + 0.28 * minFloor);
         }
+        this.subMin[k] = 1e9;
       }
     }
 
@@ -1281,8 +1357,8 @@ class StemlineDenoiserProcessor extends AudioWorkletProcessor {
         : 0;
     this.prevSpeechEnergy = 0.6 * this.prevSpeechEnergy + 0.4 * speechBandEnergy;
 
-    const sensitivityScale = 0.55 + sensitivity * 1.45;
-    const maxAttenDb = -6 - amount * 28;
+    const sensitivityScale = 0.55 + sensitivity * 1.35;
+    const maxAttenDb = -4 - amount * 16;
     const baseMinGain = Math.pow(10, maxAttenDb / 20);
 
     for (let k = 0; k < numBins; k++) {
@@ -1296,18 +1372,18 @@ class StemlineDenoiserProcessor extends AudioWorkletProcessor {
       const inAir = k >= this.airStartBin;
       let bandProtect = 1;
       if (inVocal) {
-        bandProtect = 1 + preserveVoice * 0.85 + transientBoost * 0.9;
+        bandProtect = 1.25 + preserveVoice * 1.2 + transientBoost * 1.0;
       } else if (inAir) {
-        bandProtect = 1 + preserveVoice * 0.35 + transientBoost * 0.6;
+        bandProtect = 1.0 + preserveVoice * 0.5 + transientBoost * 0.6;
       }
 
       const priorSnr =
-        0.92 * (this.prevCleanPow[k] / (nPsd + 1e-12)) +
-        0.08 * Math.max(0, postSnr - 1) * bandProtect;
+        0.9 * (this.prevCleanPow[k] / (nPsd + 1e-12)) +
+        0.1 * Math.max(0, postSnr - 1) * bandProtect;
 
       const gRaw = priorSnr / (priorSnr + 1.0);
       const localMin = inVocal
-        ? Math.max(baseMinGain, baseMinGain + preserveVoice * 0.08)
+        ? Math.max(baseMinGain, Math.min(0.85, baseMinGain + preserveVoice * 0.22))
         : baseMinGain;
       this.instGain[k] = Math.max(localMin, Math.min(1, gRaw));
     }
@@ -1373,32 +1449,34 @@ class StemlineDenoiserProcessor extends AudioWorkletProcessor {
   }
 
   process(inputs, outputs, parameters) {
-    const input = inputs[0];
-    const output = outputs[0];
-    if (!output || output.length === 0) return true;
+    if (this.failed) return passDryBlock(inputs, outputs);
+    try {
+      const input = inputs[0];
+      const output = outputs[0];
+      if (!output || output.length === 0) return true;
 
-    const outL = output[0];
-    const outR = output[1] || null;
-    const len = outL.length;
+      const outL = output[0];
+      const outR = output[1] || null;
+      const len = outL.length;
 
-    if (!input || input.length === 0 || !input[0]) {
-      outL.fill(0);
-      if (outR) outR.fill(0);
-      return true;
-    }
+      if (!input || input.length === 0 || !input[0]) {
+        outL.fill(0);
+        if (outR) outR.fill(0);
+        return true;
+      }
 
-    const inL = input[0];
-    const inR = input[1] || null;
-    const hasStereo = Boolean(inR && inR !== inL);
+      const inL = input[0];
+      const inR = input[1] || null;
+      const hasStereo = Boolean(inR && inR !== inL);
 
-    const enabled = (parameters.denoiseEnabled ? parameters.denoiseEnabled[0] : 0) >= 0.5;
-    const amount = parameters.amount ? parameters.amount[0] : 0.65;
-    const sensitivity = parameters.sensitivity ? parameters.sensitivity[0] : 0.55;
-    const preserveVoice = parameters.preserveVoice ? parameters.preserveVoice[0] : 0.72;
-    const rumbleCut = parameters.rumbleCut ? parameters.rumbleCut[0] : 1;
+      const enabled = (parameters.denoiseEnabled ? parameters.denoiseEnabled[0] : 0) >= 0.5;
+      const amount = parameters.amount ? parameters.amount[0] : 0.65;
+      const sensitivity = parameters.sensitivity ? parameters.sensitivity[0] : 0.55;
+      const preserveVoice = parameters.preserveVoice ? parameters.preserveVoice[0] : 0.72;
+      const rumbleCut = parameters.rumbleCut ? parameters.rumbleCut[0] : 1;
 
-    // Fast path if denoiser has been completely bypassed & crossfaded out
-    if (!enabled && this.bypassMix <= 0.0005) {
+      // Fast path if denoiser has been completely bypassed & crossfaded out
+      if ((!enabled || amount <= 0.01) && this.bypassMix <= 0.0005) {
       for (let i = 0; i < len; i++) {
         const sL = Number.isFinite(inL[i]) ? inL[i] : 0;
         const sR = hasStereo ? (Number.isFinite(inR[i]) ? inR[i] : 0) : sL;
@@ -1476,7 +1554,14 @@ class StemlineDenoiserProcessor extends AudioWorkletProcessor {
     if (!Number.isFinite(this.hpPrevOutR)) this.hpPrevOutR = 0;
     if (!Number.isFinite(this.bypassMix)) this.bypassMix = enabled ? 1 : 0;
 
-    return true;
+      return true;
+    } catch {
+      if (!this.failed) {
+        this.failed = true;
+        try { this.port.postMessage({ processorError: true }); } catch { /* ignore */ }
+      }
+      return passDryBlock(inputs, outputs);
+    }
   }
 }
 
@@ -1524,27 +1609,58 @@ export async function ensureVocalWorkletModule(ctx: AudioContext): Promise<boole
   return loadPromise;
 }
 
-export function createTrackGateWorkletNodeSync(ctx: AudioContext): AudioWorkletNode | null {
+function attachWorkletErrorHandler(
+  node: AudioWorkletNode,
+  onProcessorError?: () => void,
+  onMessage?: (ev: MessageEvent) => void
+): void {
+  let reported = false;
+  const fire = () => {
+    if (reported) return;
+    reported = true;
+    if (onProcessorError) onProcessorError();
+  };
+  node.onprocessorerror = () => fire();
+  node.port.onmessage = (ev: MessageEvent) => {
+    if (ev.data?.processorError) {
+      fire();
+      return;
+    }
+    if (onMessage) onMessage(ev);
+  };
+}
+
+export function createTrackGateWorkletNodeSync(
+  ctx: AudioContext,
+  onProcessorError?: () => void
+): AudioWorkletNode | null {
   if (!registeredContexts.has(ctx) || typeof AudioWorkletNode === 'undefined') return null;
   try {
-    return new AudioWorkletNode(ctx, 'stemline-track-gate', {
+    const node = new AudioWorkletNode(ctx, 'stemline-track-gate', {
       numberOfInputs: 1,
       numberOfOutputs: 1,
       outputChannelCount: [2],
     });
+    attachWorkletErrorHandler(node, onProcessorError);
+    return node;
   } catch {
     return null;
   }
 }
 
-export function createDenoiserWorkletNodeSync(ctx: AudioContext): AudioWorkletNode | null {
+export function createDenoiserWorkletNodeSync(
+  ctx: AudioContext,
+  onProcessorError?: () => void
+): AudioWorkletNode | null {
   if (!registeredContexts.has(ctx) || typeof AudioWorkletNode === 'undefined') return null;
   try {
-    return new AudioWorkletNode(ctx, 'stemline-denoiser', {
+    const node = new AudioWorkletNode(ctx, 'stemline-denoiser', {
       numberOfInputs: 1,
       numberOfOutputs: 1,
       outputChannelCount: [2],
     });
+    attachWorkletErrorHandler(node, onProcessorError);
+    return node;
   } catch {
     return null;
   }
@@ -1553,7 +1669,8 @@ export function createDenoiserWorkletNodeSync(ctx: AudioContext): AudioWorkletNo
 export function createTrackAutoPitchWorkletNodeSync(
   ctx: AudioContext,
   rootKey: RootKey = 'C',
-  scale: ScaleType = 'minor'
+  scale: ScaleType = 'minor',
+  onProcessorError?: () => void
 ): AudioWorkletNode | null {
   if (!registeredContexts.has(ctx) || typeof AudioWorkletNode === 'undefined') return null;
   try {
@@ -1562,6 +1679,7 @@ export function createTrackAutoPitchWorkletNodeSync(
       numberOfOutputs: 1,
       outputChannelCount: [2],
     });
+    attachWorkletErrorHandler(node, onProcessorError);
     const scaleKey = `${rootKey}:${scale}`;
     node.port.postMessage({ scaleClasses: getScalePitchClasses(rootKey, scale) });
     lastScaleKeyMap.set(node, scaleKey);
@@ -1571,14 +1689,19 @@ export function createTrackAutoPitchWorkletNodeSync(
   }
 }
 
-export function createDynamicDeEsserWorkletNodeSync(ctx: AudioContext): AudioWorkletNode | null {
+export function createDynamicDeEsserWorkletNodeSync(
+  ctx: AudioContext,
+  onProcessorError?: () => void
+): AudioWorkletNode | null {
   if (!registeredContexts.has(ctx) || typeof AudioWorkletNode === 'undefined') return null;
   try {
-    return new AudioWorkletNode(ctx, 'stemline-dynamic-deesser', {
+    const node = new AudioWorkletNode(ctx, 'stemline-dynamic-deesser', {
       numberOfInputs: 1,
       numberOfOutputs: 1,
       outputChannelCount: [2],
     });
+    attachWorkletErrorHandler(node, onProcessorError);
+    return node;
   } catch {
     return null;
   }
@@ -1588,7 +1711,8 @@ export async function createLiveVocalWorkletNode(
   ctx: AudioContext,
   rootKey: RootKey,
   scale: ScaleType,
-  onGateChange?: (open: boolean) => void
+  onGateChange?: (open: boolean) => void,
+  onProcessorError?: () => void
 ): Promise<AudioWorkletNode | null> {
   const ready = await ensureVocalWorkletModule(ctx);
   if (!ready) return null;
@@ -1601,11 +1725,11 @@ export async function createLiveVocalWorkletNode(
     const scaleClasses = getScalePitchClasses(rootKey, scale);
     node.port.postMessage({ scaleClasses });
     lastScaleKeyMap.set(node, `${rootKey}:${scale}`);
-    node.port.onmessage = (ev) => {
+    attachWorkletErrorHandler(node, onProcessorError, (ev) => {
       if (typeof ev.data?.gateOpen === 'boolean' && onGateChange) {
         onGateChange(ev.data.gateOpen);
       }
-    };
+    });
     return node;
   } catch {
     return null;

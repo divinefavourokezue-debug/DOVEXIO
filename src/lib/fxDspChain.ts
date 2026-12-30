@@ -9,6 +9,11 @@ import {
 } from './livePitchWorklet';
 import { dbToGain } from './musicTheory';
 
+export interface FxChainBuildOptions {
+  disabledWorklets?: Set<string>;
+  onWorkletError?: (kind: 'autopitch' | 'deesser' | 'denoiser') => void;
+}
+
 export interface BuiltFxChain {
   input: GainNode;
   output: GainNode;
@@ -300,140 +305,8 @@ function getReverbIR(
   return buf;
 }
 
-/**
- * 6-Line Modulated Velvet FDN Stereo Reverb Tank for real-time playback:
- *  - Pre-delay + 2 cascaded input allpass diffusers smear transients into a glossy cushion
- *  - 6 mutually-prime delay loops modulated gently by quadrature slow LFOs (±0.34 ms @ 0.41/0.63 Hz)
- *    completely eliminate metallic ringing & flutter!
- *  - Dual-pole HF silk damping inside each loop so tails bloom warm & expensive
- */
-function buildLiveReverbTank(
-  ctx: BaseAudioContext,
-  variant: ReverbVariant,
-  decaySec: number,
-  size: number,
-  dampingHz: number,
-  preDelaySec: number,
-  oscList: OscillatorNode[],
-  cleanup: Array<() => void>
-): { input: AudioNode; output: AudioNode } {
-  const input = ctx.createGain();
-  const output = ctx.createGain();
-  const pre = ctx.createDelay(0.25);
-  pre.delayTime.value = Math.max(0.002, Math.min(0.18, preDelaySec));
-
-  const hp = ctx.createBiquadFilter();
-  hp.type = 'highpass';
-  hp.frequency.value = variant === 'spring' ? 280 : variant === 'vocal' ? 230 : 175;
-  hp.Q.value = 0.707;
-
-  const lp = ctx.createBiquadFilter();
-  lp.type = 'lowpass';
-  lp.frequency.value = Math.max(1200, Math.min(12000, dampingHz));
-  lp.Q.value = 0.65;
-
-  input.connect(pre).connect(hp);
-
-  const diff1 = ctx.createBiquadFilter();
-  diff1.type = 'allpass';
-  diff1.frequency.value = variant === 'room' ? 920 : 620;
-  diff1.Q.value = 0.74;
-  const diff2 = ctx.createBiquadFilter();
-  diff2.type = 'allpass';
-  diff2.frequency.value = variant === 'room' ? 2150 : 1640;
-  diff2.Q.value = 0.74;
-  hp.connect(diff1).connect(diff2);
-
-  const clampedDecay = Math.max(0.25, Math.min(5.2, decaySec));
-  const sz = 0.62 + Math.max(0, Math.min(1, size)) * 0.76;
-
-  // 6 mutually-prime delay lengths erase metallic periodicity completely
-  const baseTimes =
-    variant === 'room'
-      ? [0.0137, 0.0181, 0.0239, 0.0293, 0.0359, 0.0431]
-      : variant === 'spring'
-        ? [0.0191, 0.0263, 0.0337, 0.0419, 0.0499, 0.0587]
-        : [0.0211, 0.0277, 0.0353, 0.0433, 0.0521, 0.0613];
-
-  const baseFb = Math.min(0.84, Math.max(0.24, 0.34 + (clampedDecay / 5.2) * 0.45));
-  const tapGainVal = variant === 'room' ? 0.19 : variant === 'spring' ? 0.2 : 0.21;
-
-  // Gentle quadrature modulation prevents static ringing without audible chorus detuning
-  const lfoA = ctx.createOscillator();
-  lfoA.type = 'sine';
-  lfoA.frequency.value = 0.41;
-  const lfoB = ctx.createOscillator();
-  lfoB.type = 'sine';
-  lfoB.frequency.value = 0.63;
-  try {
-    lfoA.start(0);
-    lfoB.start(0);
-    oscList.push(lfoA, lfoB);
-  } catch {
-    // ignore
-  }
-
-  const nodesToDisconnect: AudioNode[] = [input, output, pre, hp, diff1, diff2, lp, lfoA, lfoB];
-  const delays: DelayNode[] = [];
-  const damps: BiquadFilterNode[] = [];
-
-  for (let i = 0; i < 6; i++) {
-    const delay = ctx.createDelay(0.22);
-    delay.delayTime.value = Math.min(0.18, baseTimes[i] * sz);
-
-    const modGain = ctx.createGain();
-    modGain.gain.value = (i % 2 === 0 ? 1 : -1) * 0.00032;
-    (i < 3 ? lfoA : lfoB).connect(modGain).connect(delay.delayTime);
-
-    const damp = ctx.createBiquadFilter();
-    damp.type = 'lowpass';
-    damp.frequency.value = Math.max(1100, Math.min(9200, dampingHz * (0.72 + i * 0.06)));
-
-    const fb = ctx.createGain();
-    fb.gain.value = Math.min(0.82, baseFb * (i % 2 === 0 ? 0.94 : 0.9));
-
-    const pan = ctx.createStereoPanner();
-    pan.pan.value = i % 2 === 0 ? -0.84 + i * 0.11 : 0.84 - i * 0.11;
-
-    const tapG = ctx.createGain();
-    tapG.gain.value = tapGainVal;
-
-    diff2.connect(delay).connect(damp);
-    damp.connect(fb).connect(delay);
-    damp.connect(pan).connect(tapG).connect(lp);
-
-    delays.push(delay);
-    damps.push(damp);
-    nodesToDisconnect.push(delay, modGain, damp, fb, pan, tapG);
-  }
-
-  // Dense Householder-like ring cross-coupling melts echoes into a plush studio cloud
-  for (let i = 0; i < 6; i++) {
-    const nextIdx = (i + 1) % 6;
-    const crossIdx = (i + 3) % 6;
-    const g1 = ctx.createGain();
-    g1.gain.value = Math.min(0.12, baseFb * 0.13);
-    const g2 = ctx.createGain();
-    g2.gain.value = Math.min(0.08, baseFb * 0.09);
-    damps[i].connect(g1).connect(delays[nextIdx]);
-    damps[i].connect(g2).connect(delays[crossIdx]);
-    nodesToDisconnect.push(g1, g2);
-  }
-
-  lp.connect(output);
-
-  cleanup.push(() => {
-    for (const n of nodesToDisconnect) {
-      try {
-        n.disconnect();
-      } catch {
-        // ignore
-      }
-    }
-  });
-
-  return { input, output };
-}
+// Live and offline both share cached studio velvet ConvolverNode IRs for 1:1 parity
+// and dramatically lower CPU load (~4 nodes per reverb vs 41-node feedback FDN tanks).
 
 // ---------- Per-Slot DSP Builders ----------
 interface SlotGraph {
@@ -472,7 +345,8 @@ function buildSlotNode(
   slot: FxSlot,
   oscList: OscillatorNode[],
   rawCtx: BaseAudioContext = ctx,
-  isOffline = false
+  isOffline = false,
+  options?: FxChainBuildOptions
 ): SlotGraph | null {
   if (!slot.enabled) return null;
   const p = slot.params;
@@ -747,9 +621,12 @@ function buildSlotNode(
       const sensitivity = Math.max(0, Math.min(1, num('sensitivity', 0.55)));
       const preserveVoice = Math.max(0, Math.min(1, num('preserveVoice', 0.72)));
       const rumbleCut = num('rumbleCut', 1) >= 0.5 ? 1 : 0;
-      const isLive = !isOffline;
+      const isLive = !isOffline && !options?.disabledWorklets?.has('denoiser');
       if (isLive) {
-        const dnNode = createDenoiserWorkletNodeSync(rawCtx as AudioContext);
+        const dnNode = createDenoiserWorkletNodeSync(
+          rawCtx as AudioContext,
+          options?.onWorkletError ? () => options.onWorkletError!('denoiser') : undefined
+        );
         if (dnNode) {
           dnNode.parameters.get('denoiseEnabled')?.setValueAtTime(1, 0);
           dnNode.parameters.get('amount')?.setValueAtTime(amount, 0);
@@ -762,6 +639,7 @@ function buildSlotNode(
             cleanup: [
               () => {
                 try {
+                  dnNode.onprocessorerror = null;
                   dnNode.port.onmessage = null;
                   dnNode.disconnect();
                 } catch {
@@ -784,9 +662,12 @@ function buildSlotNode(
       const freq = num('frequency', 6800);
       const red = num('reduction', -5);
       const mix = num('mix', 1);
-      const isLive = !isOffline;
+      const isLive = !isOffline && !options?.disabledWorklets?.has('deesser');
       if (isLive) {
-        const deNode = createDynamicDeEsserWorkletNodeSync(rawCtx as AudioContext);
+        const deNode = createDynamicDeEsserWorkletNodeSync(
+          rawCtx as AudioContext,
+          options?.onWorkletError ? () => options.onWorkletError!('deesser') : undefined
+        );
         if (deNode) {
           deNode.parameters.get('frequency')?.setValueAtTime(freq, 0);
           deNode.parameters.get('reduction')?.setValueAtTime(red, 0);
@@ -797,6 +678,7 @@ function buildSlotNode(
             cleanup: [
               () => {
                 try {
+                  deNode.onprocessorerror = null;
                   deNode.port.onmessage = null;
                   deNode.disconnect();
                 } catch {
@@ -867,49 +749,34 @@ function buildSlotNode(
           const sizeVal = num('size', 0.65);
           const dampHz = num('damping', variant === 'shimmer' ? 9800 : 7200);
 
-          let reverbOut: AudioNode;
-          if (!isOffline) {
-            const tank = buildLiveReverbTank(
-              ctx,
-              variant,
-              decaySec,
-              sizeVal,
-              dampHz,
-              preDelaySec,
-              oscList,
-              cleanup
-            );
-            if (slot.effectId === 'spring_reverb' && num('drive', 0) > 0.05) {
-              const spDrive = ctx.createWaveShaper();
-              spDrive.curve = getSaturationCurve(num('drive', 0.25) * 0.55, true);
-              wetIn.connect(spDrive).connect(tank.input);
-            } else {
-              wetIn.connect(tank.input);
-            }
-            reverbOut = tank.output;
-          } else {
-            const pre = ctx.createDelay(0.25);
-            pre.delayTime.value = preDelaySec;
-            const conv = ctx.createConvolver();
-            conv.buffer = getReverbIR(rawCtx, variant, decaySec, sizeVal);
-            const hp = ctx.createBiquadFilter();
-            hp.type = 'highpass';
-            hp.frequency.value = variant === 'spring' ? 280 : variant === 'vocal' ? 230 : 175;
-            const lp = ctx.createBiquadFilter();
-            lp.type = 'lowpass';
-            lp.frequency.value = dampHz;
+          const pre = ctx.createDelay(0.25);
+          pre.delayTime.value = Math.max(0.002, Math.min(0.18, preDelaySec));
+          const conv = ctx.createConvolver();
+          conv.buffer = getReverbIR(
+            rawCtx,
+            variant,
+            isOffline ? decaySec : Math.min(2.6, decaySec),
+            sizeVal
+          );
+          const hp = ctx.createBiquadFilter();
+          hp.type = 'highpass';
+          hp.frequency.value = variant === 'spring' ? 280 : variant === 'vocal' ? 230 : 175;
+          hp.Q.value = 0.707;
+          const lp = ctx.createBiquadFilter();
+          lp.type = 'lowpass';
+          lp.frequency.value = Math.max(1200, Math.min(12000, dampHz));
+          lp.Q.value = 0.65;
 
-            wetIn.connect(pre);
-            if (slot.effectId === 'spring_reverb' && num('drive', 0) > 0.05) {
-              const spDrive = ctx.createWaveShaper();
-              spDrive.curve = getSaturationCurve(num('drive', 0.25) * 0.55, true);
-              pre.connect(spDrive).connect(conv);
-            } else {
-              pre.connect(conv);
-            }
-            conv.connect(hp).connect(lp);
-            reverbOut = lp;
+          wetIn.connect(pre);
+          if (slot.effectId === 'spring_reverb' && num('drive', 0) > 0.05) {
+            const spDrive = ctx.createWaveShaper();
+            spDrive.curve = getSaturationCurve(num('drive', 0.25) * 0.55, true);
+            pre.connect(spDrive).connect(conv);
+          } else {
+            pre.connect(conv);
           }
+          conv.connect(hp).connect(lp);
+          const reverbOut: AudioNode = lp;
 
           if (slot.effectId === 'shimmer') {
             const air = ctx.createBiquadFilter();
@@ -1351,27 +1218,12 @@ function buildSlotNode(
         ctx,
         a * 0.5,
         (wetIn, wetOut) => {
-          if (!isOffline) {
-            const tank = buildLiveReverbTank(
-              ctx,
-              'room',
-              0.65 + a * 0.9,
-              0.5,
-              6400,
-              0.008,
-              oscList,
-              cleanup
-            );
-            wetIn.connect(tank.input);
-            tank.output.connect(wetOut);
-          } else {
-            const conv = ctx.createConvolver();
-            conv.buffer = getReverbIR(rawCtx, 'room', 0.65 + a * 0.9, 0.5);
-            const hp = ctx.createBiquadFilter();
-            hp.type = 'highpass';
-            hp.frequency.value = 220;
-            wetIn.connect(conv).connect(hp).connect(wetOut);
-          }
+          const conv = ctx.createConvolver();
+          conv.buffer = getReverbIR(rawCtx, 'room', 0.65 + a * 0.9, 0.5);
+          const hp = ctx.createBiquadFilter();
+          hp.type = 'highpass';
+          hp.frequency.value = 220;
+          wetIn.connect(conv).connect(hp).connect(wetOut);
         },
         cleanup
       );
@@ -1500,7 +1352,8 @@ export function buildFxDspChain(
   rawCtx: BaseAudioContext,
   slots: FxSlot[] | undefined,
   fxMix = 1.0,
-  autoPitch?: AutoPitchSettings
+  autoPitch?: AutoPitchSettings,
+  options?: FxChainBuildOptions
 ): BuiltFxChain {
   const createdNodes: AudioNode[] = [];
   const ctx = createTrackedContext(rawCtx, createdNodes);
@@ -1558,11 +1411,12 @@ export function buildFxDspChain(
       const f = def.flavor;
 
       // Real-time Pitch-Synchronous AutoPitch + Pitch-Shifted Harmony/Doubler Worklet!
-      if (!isOffline) {
+      if (!isOffline && !options?.disabledWorklets?.has('autopitch')) {
         const apNode = createTrackAutoPitchWorkletNodeSync(
           rawCtx as AudioContext,
           autoPitch.vocalKey,
-          autoPitch.scaleMode as ScaleType
+          autoPitch.scaleMode as ScaleType,
+          options?.onWorkletError ? () => options.onWorkletError!('autopitch') : undefined
         );
         if (apNode) {
           autoPitchNode = apNode;
@@ -1580,6 +1434,7 @@ export function buildFxDspChain(
           tail = apNode;
           cleanupFns.push(() => {
             try {
+              apNode.onprocessorerror = null;
               apNode.port.onmessage = null;
               apNode.disconnect();
             } catch {
@@ -1705,7 +1560,7 @@ export function buildFxDspChain(
   }
 
   for (const slot of activeSlots) {
-    const built = buildSlotNode(ctx, slot, oscList, rawCtx, isOffline);
+    const built = buildSlotNode(ctx, slot, oscList, rawCtx, isOffline, options);
     if (!built) continue;
     tail.connect(built.input);
     tail = built.output;
