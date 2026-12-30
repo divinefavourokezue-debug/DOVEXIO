@@ -323,6 +323,11 @@ class StudioAudioEngine {
   private lifecycleListenersBound = false;
   private rebuiltWorkletContexts = new WeakSet<AudioContext>();
   private masterDspFailed = false;
+  private lastMasterHeartbeatAt = 0;
+  private isMobileDevice =
+    typeof navigator !== 'undefined' &&
+    (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '') ||
+      (navigator.maxTouchPoints > 1 && /Macintosh/i.test(navigator.userAgent || '')));
   private disabledWorkletsByCtx = new WeakMap<AudioContext, Set<string>>();
 
   // Scheduler state
@@ -472,6 +477,7 @@ class StudioAudioEngine {
       this.masterDspWorklet = null;
     }
     this.masterDspFailed = false;
+    this.lastMasterHeartbeatAt = 0;
     this.masterDspReadyPromise = null;
     this.masterOut = null;
     this.reverbInput = null;
@@ -505,9 +511,8 @@ class StudioAudioEngine {
         const AudioCtx =
           window.AudioContext ||
           (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '');
         // Mobile gets 'playback' for crack-free hardware headroom; desktop gets 'balanced' for snappy response
-        const newCtx = new AudioCtx({ latencyHint: isMobile ? 'playback' : 'balanced' });
+        const newCtx = new AudioCtx({ latencyHint: this.isMobileDevice ? 'playback' : 'balanced' });
         this.ctx = newCtx;
         newCtx.addEventListener('statechange', () => {
           if (this.ctx !== newCtx) return;
@@ -847,45 +852,54 @@ class StudioAudioEngine {
       .connect(this.masterLimiter)
       .connect(this.masterOut);
 
-    // Upgrade master finalizer asynchronously with automatic fallback back to native masterLimiter on any error
+    // On mobile phones, keep the native C++ DynamicsCompressorNode limiter on the live master bus
+    // so JS AudioWorklet CPU spikes/stalls can never crackle or silently mute the entire mix.
+    // Offline 24-bit WAV export still runs the full M/S + 120Hz sub-mono + lookahead true-peak finalizer.
     this.masterDspFailed = false;
-    this.masterDspReadyPromise = createMasterDspWorkletNode(
-      ctx,
-      (grDb) => {
-        this.masterGrDb = grDb;
-      },
-      () => {
-        this.fallbackToMasterLimiter(ctx);
-      }
-    )
-      .then((node) => {
-        if (
-          this.ctx !== ctx ||
-          this.masterDspFailed ||
-          !node ||
-          !this.masterMakeup ||
-          !this.masterLimiter ||
-          !this.masterOut
-        ) {
-          if (node) {
-            node.onprocessorerror = null;
-            node.port.onmessage = null;
-            safeDisconnect(node);
+    this.lastMasterHeartbeatAt = 0;
+    if (this.isMobileDevice) {
+      this.masterDspReadyPromise = null;
+    } else {
+      this.masterDspReadyPromise = createMasterDspWorkletNode(
+        ctx,
+        (grDb) => {
+          this.masterGrDb = grDb;
+          this.lastMasterHeartbeatAt = performance.now();
+        },
+        () => {
+          this.fallbackToMasterLimiter(ctx);
+        }
+      )
+        .then((node) => {
+          if (
+            this.ctx !== ctx ||
+            this.masterDspFailed ||
+            !node ||
+            !this.masterMakeup ||
+            !this.masterLimiter ||
+            !this.masterOut
+          ) {
+            if (node) {
+              node.onprocessorerror = null;
+              node.port.onmessage = null;
+              safeDisconnect(node);
+            }
+            return;
           }
-          return;
-        }
-        this.masterDspWorklet = node;
-        safeDisconnect(this.masterMakeup, this.masterLimiter);
-        safeDisconnect(this.masterLimiter, this.masterOut);
-        this.masterMakeup.connect(node).connect(this.masterOut);
-        this.lastMasterParams = {};
-        if (this.project) {
-          this.applyMasterSettings(this.project.master, this.project.bpm);
-        }
-      })
-      .catch(() => {
-        // Fallback smoothly to Web Audio limiter node
-      });
+          this.masterDspWorklet = node;
+          this.lastMasterHeartbeatAt = performance.now();
+          safeDisconnect(this.masterMakeup, this.masterLimiter);
+          safeDisconnect(this.masterLimiter, this.masterOut);
+          this.masterMakeup.connect(node).connect(this.masterOut);
+          this.lastMasterParams = {};
+          if (this.project) {
+            this.applyMasterSettings(this.project.master, this.project.bpm);
+          }
+        })
+        .catch(() => {
+          // Fallback smoothly to Web Audio limiter node
+        });
+    }
 
     // Control-room monitor bus (MONO sum check, DIM -12dB, Reference Track A/B)
     // Meters stay tapped pre-monitor on masterOut so LUFS/Peak/Phase readouts reflect true stereo export.
@@ -1848,6 +1862,7 @@ class StudioAudioEngine {
     this.needsInsideResync = true;
     this.lastScheduledBeat = this.currentBeat - 0.001;
     this.lastTickContextTime = ctx.currentTime;
+    this.lastMasterHeartbeatAt = performance.now();
 
     if (this.schedulerTimer !== null) {
       window.clearInterval(this.schedulerTimer);
@@ -1890,6 +1905,17 @@ class StudioAudioEngine {
 
     const deltaBeats = secondsToBeats(elapsedSec, project.bpm);
     this.currentBeat += deltaBeats;
+
+    // Watchdog: if masterDspWorklet silently stalls on desktop without firing onprocessorerror,
+    // immediately restore the native C++ masterLimiter so playback cannot stay muted.
+    if (
+      this.masterDspWorklet &&
+      ctx.state === 'running' &&
+      this.lastMasterHeartbeatAt > 0 &&
+      performance.now() - this.lastMasterHeartbeatAt > 1200
+    ) {
+      this.fallbackToMasterLimiter(ctx);
+    }
 
     const contentEndBeats = computeEffectiveTotalBeats(project);
     const useLoop = !this.isRecording && project.loopEnabled && project.loopEndBeat > project.loopStartBeat;

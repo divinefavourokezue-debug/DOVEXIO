@@ -37,16 +37,17 @@ function yinDetect(buf, dsSr, maxLag, cmnd) {
   const len = buf.length;
   let rmsSq = 0;
   let zcrCount = 0;
-  for (let i = 0; i < len; i += 2) {
+  for (let i = 0; i < len; i++) {
     const v = buf[i];
-    rmsSq += v * v;
-    if (i > 1 && (v >= 0) !== (buf[i - 2] >= 0)) zcrCount++;
+    if ((i & 1) === 0) rmsSq += v * v;
+    if (i > 0 && (v >= 0) !== (buf[i - 1] >= 0)) zcrCount++;
   }
   const rms = Math.sqrt((rmsSq * 2) / len);
   if (rms < 0.0125) return null;
 
   // Leave unvoiced sibilants & consonants ("s", "t", "f", "ch", breath) untouched for natural clarity
-  if (zcrCount / Math.max(1, (len >> 1) - 1) > 0.22) return null;
+  // Sample-rate-invariant equivalent of ~2600 Hz average crossing rate
+  if ((zcrCount * dsSr) / Math.max(1, 2 * (len - 1)) > 2600) return null;
 
   const minLag = Math.max(8, Math.floor(dsSr / 980));
   if (maxLag <= minLag + 2) return null;
@@ -173,8 +174,8 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
     this.lastGateOpen = true;
 
     this.detectSize = 1536;
-    this.dsSize = 768;
-    this.dsSr = sampleRate * 0.5;
+    this.dsSize = 384;
+    this.dsSr = sampleRate * 0.25;
     this.detectBuf = new Float32Array(this.detectSize);
     this.dsBuf = new Float32Array(this.dsSize);
     this.maxLag = Math.min(Math.floor(this.dsSize / 2) - 2, Math.floor(this.dsSr / 70));
@@ -370,12 +371,14 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
             let rIdx = this.detectIdx;
             for (let k = 0; k < this.dsSize; k++) {
               const s0 = this.detectBuf[rIdx];
-              rIdx++;
-              if (rIdx >= dSize) rIdx = 0;
+              rIdx = rIdx + 1 >= dSize ? 0 : rIdx + 1;
               const s1 = this.detectBuf[rIdx];
-              rIdx++;
-              if (rIdx >= dSize) rIdx = 0;
-              this.dsBuf[k] = 0.5 * (s0 + s1);
+              rIdx = rIdx + 1 >= dSize ? 0 : rIdx + 1;
+              const s2 = this.detectBuf[rIdx];
+              rIdx = rIdx + 1 >= dSize ? 0 : rIdx + 1;
+              const s3 = this.detectBuf[rIdx];
+              rIdx = rIdx + 1 >= dSize ? 0 : rIdx + 1;
+              this.dsBuf[k] = 0.25 * (s0 + s1 + s2 + s3);
             }
 
             const rawHz = yinDetect(this.dsBuf, this.dsSr, this.maxLag, this.yinCmnd);
@@ -529,8 +532,8 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
     this.scaleClasses = [0, 2, 3, 5, 7, 8, 10];
     this.envRms = 0;
     this.detectSize = 1280;
-    this.dsSize = 640;
-    this.dsSr = sampleRate * 0.5;
+    this.dsSize = 320;
+    this.dsSr = sampleRate * 0.25;
     this.detectBuf = new Float32Array(this.detectSize);
     this.dsBuf = new Float32Array(this.dsSize);
     this.maxLag = Math.min(Math.floor(this.dsSize / 2) - 2, Math.floor(this.dsSr / 70));
@@ -713,12 +716,14 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
           let rIdx = this.detectIdx;
           for (let k = 0; k < this.dsSize; k++) {
             const x0 = this.detectBuf[rIdx];
-            rIdx++;
-            if (rIdx >= dSize) rIdx = 0;
+            rIdx = rIdx + 1 >= dSize ? 0 : rIdx + 1;
             const x1 = this.detectBuf[rIdx];
-            rIdx++;
-            if (rIdx >= dSize) rIdx = 0;
-            this.dsBuf[k] = 0.5 * (x0 + x1);
+            rIdx = rIdx + 1 >= dSize ? 0 : rIdx + 1;
+            const x2 = this.detectBuf[rIdx];
+            rIdx = rIdx + 1 >= dSize ? 0 : rIdx + 1;
+            const x3 = this.detectBuf[rIdx];
+            rIdx = rIdx + 1 >= dSize ? 0 : rIdx + 1;
+            this.dsBuf[k] = 0.25 * (x0 + x1 + x2 + x3);
           }
 
           const rawHz = yinDetect(this.dsBuf, this.dsSr, this.maxLag, this.yinCmnd);
@@ -1268,18 +1273,24 @@ class StemlineDenoiserProcessor extends AudioWorkletProcessor {
     const reR = this.reR;
     const imR = this.imR;
 
+    let stereoDiff = false;
     for (let i = 0; i < n; i++) {
       const idx = (startIdx + i) & mask;
-      reL[i] = this.inRingL[idx] * win[i];
+      const w = win[i];
+      const sL = this.inRingL[idx];
+      reL[i] = sL * w;
       imL[i] = 0;
       if (hasStereo) {
-        reR[i] = this.inRingR[idx] * win[i];
+        const sR = this.inRingR[idx];
+        if (!stereoDiff && Math.abs(sL - sR) > 1e-4) stereoDiff = true;
+        reR[i] = sR * w;
         imR[i] = 0;
       }
     }
+    const useStereoFft = hasStereo && stereoDiff;
 
     this.fftInPlace(reL, imL, false);
-    if (hasStereo) {
+    if (useStereoFft) {
       this.fftInPlace(reR, imR, false);
     }
 
@@ -1290,7 +1301,7 @@ class StemlineDenoiserProcessor extends AudioWorkletProcessor {
 
     for (let k = 0; k < numBins; k++) {
       let p = reL[k] * reL[k] + imL[k] * imL[k];
-      if (hasStereo) {
+      if (useStereoFft) {
         p = 0.5 * (p + reR[k] * reR[k] + imR[k] * imR[k]);
       }
       framePow[k] = p;
@@ -1410,7 +1421,7 @@ class StemlineDenoiserProcessor extends AudioWorkletProcessor {
 
       reL[k] *= gEff;
       imL[k] *= gEff;
-      if (hasStereo) {
+      if (useStereoFft) {
         reR[k] *= gEff;
         imR[k] *= gEff;
       }
@@ -1419,21 +1430,21 @@ class StemlineDenoiserProcessor extends AudioWorkletProcessor {
         const sym = n - k;
         reL[sym] *= gEff;
         imL[sym] *= gEff;
-        if (hasStereo) {
+        if (useStereoFft) {
           reR[sym] *= gEff;
           imR[sym] *= gEff;
         }
       }
 
       let cleanP = reL[k] * reL[k] + imL[k] * imL[k];
-      if (hasStereo) {
+      if (useStereoFft) {
         cleanP = 0.5 * (cleanP + reR[k] * reR[k] + imR[k] * imR[k]);
       }
       this.prevCleanPow[k] = cleanP;
     }
 
     this.fftInPlace(reL, imL, true);
-    if (hasStereo) {
+    if (useStereoFft) {
       this.fftInPlace(reR, imR, true);
     }
 
@@ -1441,9 +1452,10 @@ class StemlineDenoiserProcessor extends AudioWorkletProcessor {
     for (let i = 0; i < n; i++) {
       const idx = (startIdx + i) & mask;
       const wScale = win[i] * colaInv;
-      this.outRingL[idx] += reL[i] * wScale;
+      const outValL = reL[i] * wScale;
+      this.outRingL[idx] += outValL;
       if (hasStereo) {
-        this.outRingR[idx] += reR[i] * wScale;
+        this.outRingR[idx] += useStereoFft ? reR[i] * wScale : outValL;
       }
     }
   }
