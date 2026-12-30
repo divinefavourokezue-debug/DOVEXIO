@@ -145,7 +145,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                   Microphone Mode
                 </div>
                 <div className="text-[11px] text-[#9299AB]">
-                  Phone cuts speaker echo &amp; hiss. Headphones removes hiss with zero echo artifacts. Studio Raw is pure bypass for XLR/USB mics.
+                  Studio Raw (default) captures your direct, untouched full-bandwidth voice so AutoTune tracks cleanly. Phone adds call echo/noise filtering; Headphones removes hiss.
                 </div>
               </div>
               <div className="flex items-center gap-1 shrink-0">

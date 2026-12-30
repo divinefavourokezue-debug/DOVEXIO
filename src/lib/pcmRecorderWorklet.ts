@@ -10,6 +10,7 @@
  */
 
 const registeredContexts = new WeakSet<AudioContext>();
+const loadingModules = new WeakMap<AudioContext, Promise<boolean>>();
 let cachedBlobUrl: string | null = null;
 
 const WORKLET_CODE = `
@@ -32,12 +33,10 @@ class StemlinePcmRecorder extends AudioWorkletProcessor {
     }
     this.fill = 0;
 
-    // 2-pole cascaded 28 Hz DC / subsonic rumble & desk-thump blocker
-    this.hpAlpha = Math.exp((-2 * Math.PI * 28) / sampleRate);
-    this.hpPrevX1 = 0;
-    this.hpPrevY1 = 0;
-    this.hpPrevX2 = 0;
-    this.hpPrevY2 = 0;
+    // Transparent 1-pole 20 Hz DC-offset blocker (zero audible coloration or phase smear on raw voice)
+    this.hpAlpha = Math.exp((-2 * Math.PI * 20) / sampleRate);
+    this.hpPrevX = 0;
+    this.hpPrevY = 0;
     this.smoothGain = 1.0;
 
     this.port.onmessage = (ev) => {
@@ -45,10 +44,8 @@ class StemlinePcmRecorder extends AudioWorkletProcessor {
       if (!msg) return;
       if (msg.type === 'start') {
         this.fill = 0;
-        this.hpPrevX1 = 0;
-        this.hpPrevY1 = 0;
-        this.hpPrevX2 = 0;
-        this.hpPrevY2 = 0;
+        this.hpPrevX = 0;
+        this.hpPrevY = 0;
         this.recording = true;
       } else if (msg.type === 'stop') {
         this.recording = false;
@@ -95,10 +92,8 @@ class StemlinePcmRecorder extends AudioWorkletProcessor {
     const targetGain = parameters.inputGain[0];
     const gainCoeff = 0.008;
     const hpAlpha = this.hpAlpha;
-    let prevX1 = this.hpPrevX1;
-    let prevY1 = this.hpPrevY1;
-    let prevX2 = this.hpPrevX2;
-    let prevY2 = this.hpPrevY2;
+    let prevX = this.hpPrevX;
+    let prevY = this.hpPrevY;
     let g = this.smoothGain;
 
     const len = ch0.length;
@@ -117,23 +112,20 @@ class StemlinePcmRecorder extends AudioWorkletProcessor {
           raw = 0.5 * (raw + r);
         }
 
-        // 2-pole DC bias & subsonic handling-thump removal (preserves full vocal warmth)
-        const hp1 = hpAlpha * (prevY1 + raw - prevX1);
-        prevX1 = raw;
-        prevY1 = hp1;
-        const hp2 = hpAlpha * (prevY2 + hp1 - prevX2);
-        prevX2 = hp1;
-        prevY2 = hp2;
+        // Transparent 1-pole 20 Hz DC blocker preserves 100% pure direct voice tone & pitch
+        const hp = hpAlpha * (prevY + raw - prevX);
+        prevX = raw;
+        prevY = hp;
 
         // Ultra-smooth anti-zipper input gain
         g += (targetGain - g) * gainCoeff;
-        let s = hp2 * g;
+        let s = hp * g;
 
-        // C1-smooth soft-knee peak guard above 0.88 FS prevents harsh clip on loud singing
+        // Peak safety guard only above 0.96 FS so normal singing stays 100% bit-clean & untouched
         const ax = s < 0 ? -s : s;
-        if (ax > 0.88) {
+        if (ax > 0.96) {
           const sign = s < 0 ? -1 : 1;
-          s = sign * (0.88 + 0.11 * Math.tanh((ax - 0.88) * 8.5));
+          s = sign * (0.96 + 0.035 * Math.tanh((ax - 0.96) * 20));
         }
 
         dst[base + i] = s;
@@ -145,10 +137,8 @@ class StemlinePcmRecorder extends AudioWorkletProcessor {
       }
     }
 
-    this.hpPrevX1 = prevX1;
-    this.hpPrevY1 = prevY1;
-    this.hpPrevX2 = prevX2;
-    this.hpPrevY2 = prevY2;
+    this.hpPrevX = prevX;
+    this.hpPrevY = prevY;
     this.smoothGain = g;
     return true;
   }
@@ -182,8 +172,23 @@ export async function createPcmRecorderNode(ctx: AudioContext): Promise<PcmCaptu
   if (typeof AudioWorkletNode === 'undefined' || !ctx.audioWorklet) return null;
   try {
     if (!registeredContexts.has(ctx)) {
-      await ctx.audioWorklet.addModule(getRecorderBlobUrl());
-      registeredContexts.add(ctx);
+      let inflight = loadingModules.get(ctx);
+      if (!inflight) {
+        inflight = ctx.audioWorklet
+          .addModule(getRecorderBlobUrl())
+          .then(() => {
+            registeredContexts.add(ctx);
+            loadingModules.delete(ctx);
+            return true;
+          })
+          .catch(() => {
+            loadingModules.delete(ctx);
+            return false;
+          });
+        loadingModules.set(ctx, inflight);
+      }
+      const ok = await inflight;
+      if (!ok) return null;
     }
     const node = new AudioWorkletNode(ctx, 'stemline-pcm-recorder-v2', {
       numberOfInputs: 1,
@@ -198,6 +203,11 @@ export async function createPcmRecorderNode(ctx: AudioContext): Promise<PcmCaptu
     let peakSample = 0;
     let stopResolver: (() => void) | null = null;
     let inputGain = 1.0;
+
+    node.onprocessorerror = () => {
+      stopResolver?.();
+      stopResolver = null;
+    };
 
     node.port.onmessage = (
       ev: MessageEvent<{ type: string; ch0?: Float32Array; len?: number; pooled?: boolean }>
@@ -254,8 +264,8 @@ export async function createPcmRecorderNode(ctx: AudioContext): Promise<PcmCaptu
 
         if (totalSamples < 256) return null;
 
-        // Safe latency trim cap (<= 180 ms) so bogus Bluetooth/mobile outputLatency never chops off first syllable
-        const safeTrimMs = Math.max(0, Math.min(180, trimStartMs));
+        // Safe latency trim cap (<= 120 ms) so inaccurate mobile outputLatency never chops the opening word
+        const safeTrimMs = Math.max(0, Math.min(120, trimStartMs));
         const trimSamples = Math.min(
           Math.max(0, totalSamples - 256),
           Math.round((safeTrimMs / 1000) * audioCtx.sampleRate)

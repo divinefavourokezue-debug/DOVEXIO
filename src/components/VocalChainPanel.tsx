@@ -744,9 +744,9 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
                             ? 'border-[#3B82F6]/60 bg-[#3B82F6]/15 text-[#60A5FA]'
                             : 'border-[#303542] bg-[#0B0D12] text-[#9299AB] hover:text-[#F1F3F9]'
                         }`}
-                        title="Pure raw bypass for USB/XLR audio interfaces"
+                        title="Direct, untouched full-bandwidth voice capture (best for AutoTune & clean vocals)"
                       >
-                        Studio
+                        Studio Raw
                       </button>
                     </div>
                   </div>
