@@ -140,6 +140,14 @@ function readRingCubicBuf(ring, ringMask, pos) {
   return ((c3 * t + c2) * t + c1) * t + c0;
 }
 
+function readRingLinBuf(ring, ringMask, pos) {
+  const pFloor = Math.floor(pos);
+  const t = pos - pFloor;
+  const i0 = pFloor & ringMask;
+  const i1 = (pFloor + 1) & ringMask;
+  return ring[i0] + (ring[i1] - ring[i0]) * t;
+}
+
 function computeEvenPeriodGrainSize(freqHz, sr) {
   const t0 = sr / Math.max(70, Math.min(920, freqHz || 190));
   const targetWindow = sr * 0.026;
@@ -577,10 +585,14 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
       this.hannTab[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / 2048));
     }
 
-    // Gentle high-passed shimmer filter on harmony voice so harmonies tuck warmly behind lead
-    this.harmHpX = 0;
-    this.harmHpY = 0;
-    this.harmHpAlpha = Math.exp((-2 * Math.PI * 210) / sampleRate);
+    // Independent stereo high-pass shimmer filters on harmony voices so bass stays crisp & stereo image stays clean
+    this.harmHpXL = 0;
+    this.harmHpYL = 0;
+    this.harmHpXR = 0;
+    this.harmHpYR = 0;
+    this.harmHpAlpha = Math.exp((-2 * Math.PI * 220) / sampleRate);
+    this.hbCounter = 0;
+    this.hbInterval = Math.max(4096, Math.floor(sampleRate * 0.25));
 
     this.failed = false;
     this.port.onmessage = (ev) => {
@@ -635,6 +647,11 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
       if (!enabled) {
         outL.set(inL);
         if (outR !== outL) outR.set(inR);
+        this.hbCounter += blockLen;
+        if (this.hbCounter >= this.hbInterval) {
+          this.hbCounter = 0;
+          try { this.port.postMessage({ hb: 1 }); } catch { /* ignore */ }
+        }
         return true;
       }
 
@@ -665,6 +682,11 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
           wp = (wp + 1) & mask;
         }
         this.writePos = wp;
+        this.hbCounter += blockLen;
+        if (this.hbCounter >= this.hbInterval) {
+          this.hbCounter = 0;
+          try { this.port.postMessage({ hb: 1 }); } catch { /* ignore */ }
+        }
         return true;
       }
 
@@ -791,17 +813,21 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
       const needsHarm = useHarm && (this.isVoicedFrame || Math.abs(harmInterval) > 0.5);
       this.harmEngage = engageAlpha * this.harmEngage + (1 - engageAlpha) * (needsHarm ? 1.0 : 0.0);
 
-      const dryDelay = 32 + 0.5 * this.grainSize;
-      const dryL = readRingCubicBuf(this.ringL, this.ringMask, this.writePos - dryDelay);
-      const dryR = readRingCubicBuf(this.ringR, this.ringMask, this.writePos - dryDelay);
+      let outLeadL = 0;
+      let outLeadR = 0;
 
-      let outLeadL = dryL;
-      let outLeadR = dryR;
+      if (this.shiftEngage < 0.998) {
+        const dryDelay = 32 + 0.5 * this.grainSize;
+        outLeadL = readRingLinBuf(this.ringL, this.ringMask, this.writePos - dryDelay);
+        outLeadR = hasStereoIn
+          ? readRingLinBuf(this.ringR, this.ringMask, this.writePos - dryDelay)
+          : outLeadL;
+      }
 
       if (this.shiftEngage > 0.002) {
         const deltaLead = 1 - leadRatio;
         this.phaseLead = (this.phaseLead + deltaLead / this.grainSize) % 1;
-        if (this.phaseLead < 0) this.phaseLead += 1;
+        if (this.phaseLead < 0 || !Number.isFinite(this.phaseLead)) this.phaseLead = 0;
 
         const p1 = this.phaseLead;
         const p2 = (this.phaseLead + 0.5) % 1;
@@ -818,10 +844,15 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
             readRingCubicBuf(this.ringR, this.ringMask, r2) * w2
           : wetL;
 
-        outLeadL = dryL * (1 - this.shiftEngage) + wetL * this.shiftEngage;
-        outLeadR = hasStereoIn
-          ? dryR * (1 - this.shiftEngage) + wetR * this.shiftEngage
-          : outLeadL;
+        if (this.shiftEngage >= 0.998) {
+          outLeadL = wetL;
+          outLeadR = wetR;
+        } else {
+          outLeadL = outLeadL * (1 - this.shiftEngage) + wetL * this.shiftEngage;
+          outLeadR = hasStereoIn
+            ? outLeadR * (1 - this.shiftEngage) + wetR * this.shiftEngage
+            : outLeadL;
+        }
       }
 
       if (useHarm && this.harmEngage > 0.002) {
@@ -829,36 +860,40 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
         const ratioR = leadRatio * harmRatioR;
 
         this.phaseHarmL = (this.phaseHarmL + (1 - ratioL) / this.grainSize) % 1;
-        if (this.phaseHarmL < 0) this.phaseHarmL += 1;
+        if (this.phaseHarmL < 0 || !Number.isFinite(this.phaseHarmL)) this.phaseHarmL = 0;
         this.phaseHarmR = (this.phaseHarmR + (1 - ratioR) / this.grainSize) % 1;
-        if (this.phaseHarmR < 0) this.phaseHarmR += 1;
+        if (this.phaseHarmR < 0 || !Number.isFinite(this.phaseHarmR)) this.phaseHarmR = 0;
 
         const l1 = this.phaseHarmL;
         const l2 = (this.phaseHarmL + 0.5) % 1;
         const lw1 = hann[(Math.floor(l1 * 2047)) & 2047];
         const lw2 = hann[(Math.floor(l2 * 2047)) & 2047];
-        const hL =
-          readRingCubicBuf(this.ringL, this.ringMask, this.writePos - 48 - l1 * this.grainSize) * lw1 +
-          readRingCubicBuf(this.ringL, this.ringMask, this.writePos - 48 - l2 * this.grainSize) * lw2;
+        const rawHL =
+          readRingLinBuf(this.ringL, this.ringMask, this.writePos - 48 - l1 * this.grainSize) * lw1 +
+          readRingLinBuf(this.ringL, this.ringMask, this.writePos - 48 - l2 * this.grainSize) * lw2;
 
         const r1 = this.phaseHarmR;
         const r2 = (this.phaseHarmR + 0.5) % 1;
         const rw1 = hann[(Math.floor(r1 * 2047)) & 2047];
         const rw2 = hann[(Math.floor(r2 * 2047)) & 2047];
-        const hR =
-          readRingCubicBuf(this.ringR, this.ringMask, this.writePos - 72 - r1 * this.grainSize) * rw1 +
-          readRingCubicBuf(this.ringR, this.ringMask, this.writePos - 72 - r2 * this.grainSize) * rw2;
+        const rawHR =
+          readRingLinBuf(this.ringR, this.ringMask, this.writePos - 72 - r1 * this.grainSize) * rw1 +
+          readRingLinBuf(this.ringR, this.ringMask, this.writePos - 72 - r2 * this.grainSize) * rw2;
 
-        // Clean high-pass above 210 Hz on harmony layer so bass stays crisp & center lead stays punchy
-        const hMid = 0.5 * (hL + hR);
-        const hHp = this.harmHpAlpha * (this.harmHpY + hMid - this.harmHpX);
-        this.harmHpX = Number.isFinite(hMid) ? hMid : 0;
-        this.harmHpY = Number.isFinite(hHp) ? hHp : 0;
-        const hpOffset = this.harmHpY - this.harmHpX;
+        // Clean independent per-channel 220 Hz HPF on harmony voices (preserves stereo image & avoids low-end mud)
+        const sHL = Number.isFinite(rawHL) ? rawHL : 0;
+        const hL = this.harmHpAlpha * (this.harmHpYL + sHL - this.harmHpXL);
+        this.harmHpXL = sHL;
+        this.harmHpYL = Number.isFinite(hL) ? hL : 0;
 
-        const hGain = harmLevel * 0.42 * this.harmEngage * wetDry;
-        outLeadL = outLeadL * (1 - hGain * 0.14) + (hL + hpOffset) * hGain;
-        outLeadR = outLeadR * (1 - hGain * 0.14) + (hR + hpOffset) * hGain;
+        const sHR = Number.isFinite(rawHR) ? rawHR : 0;
+        const hR = this.harmHpAlpha * (this.harmHpYR + sHR - this.harmHpXR);
+        this.harmHpXR = sHR;
+        this.harmHpYR = Number.isFinite(hR) ? hR : 0;
+
+        const hGain = harmLevel * 0.38 * this.harmEngage * wetDry;
+        outLeadL = outLeadL * (1 - hGain * 0.12) + this.harmHpYL * hGain;
+        outLeadR = outLeadR * (1 - hGain * 0.12) + this.harmHpYR * hGain;
       }
 
       if (!Number.isFinite(outLeadL)) outLeadL = 0;
@@ -873,6 +908,11 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
       if (outR !== outL) outR[i] = outLeadR;
     }
 
+      this.hbCounter += blockLen;
+      if (this.hbCounter >= this.hbInterval) {
+        this.hbCounter = 0;
+        try { this.port.postMessage({ hb: 1 }); } catch { /* ignore */ }
+      }
       return true;
     } catch {
       if (!this.failed) {
@@ -1682,7 +1722,8 @@ export function createTrackAutoPitchWorkletNodeSync(
   ctx: AudioContext,
   rootKey: RootKey = 'C',
   scale: ScaleType = 'minor',
-  onProcessorError?: () => void
+  onProcessorError?: () => void,
+  onHeartbeat?: () => void
 ): AudioWorkletNode | null {
   if (!registeredContexts.has(ctx) || typeof AudioWorkletNode === 'undefined') return null;
   try {
@@ -1691,7 +1732,15 @@ export function createTrackAutoPitchWorkletNodeSync(
       numberOfOutputs: 1,
       outputChannelCount: [2],
     });
-    attachWorkletErrorHandler(node, onProcessorError);
+    attachWorkletErrorHandler(
+      node,
+      onProcessorError,
+      onHeartbeat
+        ? (ev) => {
+            if (ev.data?.hb) onHeartbeat();
+          }
+        : undefined
+    );
     const scaleKey = `${rootKey}:${scale}`;
     node.port.postMessage({ scaleClasses: getScalePitchClasses(rootKey, scale) });
     lastScaleKeyMap.set(node, scaleKey);

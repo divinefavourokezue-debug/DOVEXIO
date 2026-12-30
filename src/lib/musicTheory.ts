@@ -93,8 +93,8 @@ export function snapMidiToScale(midiFloat: number, rootKey: RootKey, scale: Scal
 }
 
 export function dbToGain(db: number): number {
-  if (db <= -60) return 0;
-  return Math.pow(10, db / 20);
+  if (!Number.isFinite(db) || db <= -60) return 0;
+  return Math.pow(10, Math.min(24, db) / 20);
 }
 
 export function gainToDb(gain: number): number {

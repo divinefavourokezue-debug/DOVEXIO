@@ -87,6 +87,8 @@ interface TrackNodes {
   activeChainInput: AudioNode | null;
   fadingOutHandles: Set<FadingFxChainEntry>;
   fxChainSig: string;
+  autoPitchAttachedAt: number;
+  autoPitchHeartbeatAt: number;
   sidechainGain: GainNode;
   rawBypassGain: GainNode;
   fxBusGain: GainNode;
@@ -323,6 +325,7 @@ class StudioAudioEngine {
   private lifecycleListenersBound = false;
   private rebuiltWorkletContexts = new WeakSet<AudioContext>();
   private masterDspFailed = false;
+  private masterDspAttachedAt = 0;
   private lastMasterHeartbeatAt = 0;
   private isMobileDevice =
     typeof navigator !== 'undefined' &&
@@ -477,6 +480,7 @@ class StudioAudioEngine {
       this.masterDspWorklet = null;
     }
     this.masterDspFailed = false;
+    this.masterDspAttachedAt = 0;
     this.lastMasterHeartbeatAt = 0;
     this.masterDspReadyPromise = null;
     this.masterOut = null;
@@ -712,12 +716,13 @@ class StudioAudioEngine {
     this.masterCompBypassGain.gain.value = 1;
 
     // True 24 dB/oct Linkwitz-Riley (LR4) 3-Band Crossover (Low < 200Hz | Mid 200-3200Hz | High > 3200Hz)
-    // Cascading two Q=0.7071 Butterworth stages yields flat 0.0 dB phase-coherent summation across crossovers.
+    // In Web Audio API, BiquadFilterNode.Q for lowpass/highpass is in dB; Butterworth = -3.0103 dB (flat 0.0 dB sum).
+    const BUTTERWORTH_Q_DB = 20 * Math.log10(Math.SQRT1_2);
     const makeBiquad = (type: BiquadFilterType, freq: number) => {
       const f = ctx.createBiquadFilter();
       f.type = type;
       f.frequency.value = freq;
-      f.Q.value = Math.SQRT1_2;
+      f.Q.value = BUTTERWORTH_Q_DB;
       return f;
     };
 
@@ -879,6 +884,7 @@ class StudioAudioEngine {
     // so JS AudioWorklet CPU spikes/stalls can never crackle or silently mute the entire mix.
     // Offline 24-bit WAV export still runs the full M/S + 120Hz sub-mono + lookahead true-peak finalizer.
     this.masterDspFailed = false;
+    this.masterDspAttachedAt = 0;
     this.lastMasterHeartbeatAt = 0;
     if (this.isMobileDevice) {
       this.masterDspReadyPromise = null;
@@ -910,7 +916,8 @@ class StudioAudioEngine {
             return;
           }
           this.masterDspWorklet = node;
-          this.lastMasterHeartbeatAt = performance.now();
+          this.masterDspAttachedAt = performance.now();
+          this.lastMasterHeartbeatAt = this.masterDspAttachedAt;
           safeDisconnect(this.masterMakeup, this.masterLimiter);
           safeDisconnect(this.masterLimiter, this.masterOut);
           this.masterMakeup.connect(node).connect(this.masterOut);
@@ -1253,6 +1260,8 @@ class StudioAudioEngine {
       activeChainInput: null,
       fadingOutHandles: new Set(),
       fxChainSig: 'BYPASSED',
+      autoPitchAttachedAt: 0,
+      autoPitchHeartbeatAt: 0,
       sidechainGain,
       rawBypassGain,
       fxBusGain,
@@ -1426,7 +1435,18 @@ class StudioAudioEngine {
       const colorOff = allOff || Boolean(track.fxBypass?.color);
       const spaceOff = allOff || Boolean(track.fxBypass?.space);
 
-      setParamTargetIfChanged(nodes.hpFilter.frequency, lp, 'hpFreq', eqOff ? 20 : track.eq.highPassFreq, now, 0.02);
+      const clampFin = (v: number | undefined, lo: number, hi: number, fb: number) =>
+        typeof v === 'number' && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : fb;
+      const nyquistSafe = this.ctx ? this.ctx.sampleRate * 0.44 : 18000;
+
+      setParamTargetIfChanged(
+        nodes.hpFilter.frequency,
+        lp,
+        'hpFreq',
+        eqOff ? 20 : clampFin(track.eq.highPassFreq, 20, 2000, 80),
+        now,
+        0.02
+      );
 
       const scaleForAp: 'major' | 'minor' | 'chromatic' =
         project.scale === 'major'
@@ -1471,16 +1491,16 @@ class StudioAudioEngine {
         setParamTargetIfChanged(gp.get('gateReleaseMs'), lp, 'gateRel', gateRel, now, 0.02);
       }
 
-      setParamTargetIfChanged(nodes.eqLow.gain, lp, 'eqLow', eqOff ? 0 : track.eq.lowGain, now, 0.02);
-      setParamTargetIfChanged(nodes.eqMid.frequency, lp, 'eqMidF', track.eq.midFreq, now, 0.02);
-      setParamTargetIfChanged(nodes.eqMid.gain, lp, 'eqMidG', eqOff ? 0 : track.eq.midGain, now, 0.02);
-      setParamTargetIfChanged(nodes.eqHigh.gain, lp, 'eqHigh', eqOff ? 0 : track.eq.highGain, now, 0.02);
+      setParamTargetIfChanged(nodes.eqLow.gain, lp, 'eqLow', eqOff ? 0 : clampFin(track.eq.lowGain, -18, 18, 0), now, 0.02);
+      setParamTargetIfChanged(nodes.eqMid.frequency, lp, 'eqMidF', clampFin(track.eq.midFreq, 80, Math.min(14000, nyquistSafe), 1200), now, 0.02);
+      setParamTargetIfChanged(nodes.eqMid.gain, lp, 'eqMidG', eqOff ? 0 : clampFin(track.eq.midGain, -18, 18, 0), now, 0.02);
+      setParamTargetIfChanged(nodes.eqHigh.gain, lp, 'eqHigh', eqOff ? 0 : clampFin(track.eq.highGain, -18, 18, 0), now, 0.02);
 
-      const fxSat = track.fx?.saturation ?? 0;
-      const vocalDrive = track.vocal?.drive ?? 0;
+      const fxSat = clampFin(track.fx?.saturation, 0, 1, 0);
+      const vocalDrive = clampFin(track.vocal?.drive, 0, 1, 0);
       if (!colorOff && track.vocal && !hasDynamicDeEsser) {
-        setParamTargetIfChanged(nodes.deEss.frequency, lp, 'deEssF', track.vocal.deEssFreq, now, 0.02);
-        setParamTargetIfChanged(nodes.deEss.gain, lp, 'deEssG', Math.max(-4.5, track.vocal.deEssGain), now, 0.02);
+        setParamTargetIfChanged(nodes.deEss.frequency, lp, 'deEssF', clampFin(track.vocal.deEssFreq, 2500, Math.min(12000, nyquistSafe), 6800), now, 0.02);
+        setParamTargetIfChanged(nodes.deEss.gain, lp, 'deEssG', Math.max(-4.5, clampFin(track.vocal.deEssGain, -12, 0, 0)), now, 0.02);
       } else {
         setParamTargetIfChanged(nodes.deEss.gain, lp, 'deEssG', 0, now, 0.02);
       }
@@ -1493,9 +1513,9 @@ class StudioAudioEngine {
         nodes.drive.oversample = 'none';
       }
 
-      const lofi = colorOff ? 0 : track.fx?.lofiTone ?? 0;
-      const lofiFreq = lofi <= 0.01 ? 20000 : 14000 * Math.pow(0.09, lofi);
-      setParamTargetIfChanged(nodes.lofiFilter.frequency, lp, 'lofiF', lofiFreq, now, 0.025);
+      const lofi = colorOff ? 0 : clampFin(track.fx?.lofiTone, 0, 1, 0);
+      const lofiFreq = lofi <= 0.01 ? 20000 : Math.max(400, 14000 * Math.pow(0.09, lofi));
+      setParamTargetIfChanged(nodes.lofiFilter.frequency, lp, 'lofiF', Math.min(nyquistSafe, lofiFreq), now, 0.025);
 
       const stereoAmount = spaceOff
         ? 0
@@ -1525,14 +1545,18 @@ class StudioAudioEngine {
       setParamTargetIfChanged(nodes.chorusWet.gain, lp, 'chorusWet', stereoAmount * 0.4, now, 0.025);
 
       if (!compOff && track.comp.enabled) {
-        setParamTargetIfChanged(nodes.comp.threshold, lp, 'compThr', track.comp.threshold, now, 0.02);
-        setParamTargetIfChanged(nodes.comp.ratio, lp, 'compRat', track.comp.ratio, now, 0.02);
-        setParamTargetIfChanged(nodes.comp.attack, lp, 'compAtk', track.comp.attack, now, 0.02);
-        setParamTargetIfChanged(nodes.comp.release, lp, 'compRel', track.comp.release, now, 0.02);
+        const compThr = clampFin(track.comp.threshold, -60, 0, -18);
+        const compRat = clampFin(track.comp.ratio, 1, 20, 3);
+        const compAtk = clampFin(track.comp.attack, 0.0005, 1, 0.012);
+        const compRel = clampFin(track.comp.release, 0.01, 1, 0.16);
+        setParamTargetIfChanged(nodes.comp.threshold, lp, 'compThr', compThr, now, 0.02);
+        setParamTargetIfChanged(nodes.comp.ratio, lp, 'compRat', compRat, now, 0.02);
+        setParamTargetIfChanged(nodes.comp.attack, lp, 'compAtk', compAtk, now, 0.02);
+        setParamTargetIfChanged(nodes.comp.release, lp, 'compRel', compRel, now, 0.02);
         // Compensate Web Audio DynamicsCompressor's excess internal static auto-makeup so quiet noise doesn't surge
         const excessGainDb = Math.min(
           10,
-          Math.max(0, -track.comp.threshold - 6) * (1 - 1 / Math.max(1.05, track.comp.ratio)) * 0.48
+          Math.max(0, -compThr - 6) * (1 - 1 / Math.max(1.05, compRat)) * 0.48
         );
         setParamTargetIfChanged(nodes.compTrim.gain, lp, 'compTrim', dbToGain(-excessGainDb), now, 0.025);
       } else {
@@ -1541,12 +1565,12 @@ class StudioAudioEngine {
         setParamTargetIfChanged(nodes.compTrim.gain, lp, 'compTrim', 1, now, 0.025);
       }
 
-      setParamTargetIfChanged(nodes.pan.pan, lp, 'pan', track.pan, now, 0.02);
+      setParamTargetIfChanged(nodes.pan.pan, lp, 'pan', clampFin(track.pan, -1, 1, 0), now, 0.02);
       const audible = anySolo ? track.solo : !track.muted;
-      const gain = audible ? dbToGain(track.volumeDb) : 0;
+      const gain = audible ? dbToGain(clampFin(track.volumeDb, -60, 12, 0)) : 0;
       setParamTargetIfChanged(nodes.fader.gain, lp, 'fader', gain, now, 0.015);
-      setParamTargetIfChanged(nodes.reverbSend.gain, lp, 'revSend', spaceOff ? 0 : track.reverbSend, now, 0.02);
-      setParamTargetIfChanged(nodes.delaySend.gain, lp, 'delSend', spaceOff ? 0 : track.delaySend, now, 0.02);
+      setParamTargetIfChanged(nodes.reverbSend.gain, lp, 'revSend', spaceOff ? 0 : clampFin(track.reverbSend, 0, 1, 0), now, 0.02);
+      setParamTargetIfChanged(nodes.delaySend.gain, lp, 'delSend', spaceOff ? 0 : clampFin(track.delaySend, 0, 1, 0), now, 0.02);
 
       // Sync modular 42-effect DSP insert chain + AutoPitch v2 vocal flavor
       const nextSig = computeFxChainSignature(
@@ -1571,6 +1595,11 @@ class StudioAudioEngine {
             activeAutoPitch,
             {
               disabledWorklets,
+              preferNativeDeEsser: this.isMobileDevice,
+              onAutoPitchHeartbeat: () => {
+                if (this.ctx !== ctxRef || this.trackNodes.get(track.id) !== nodes) return;
+                nodes.autoPitchHeartbeatAt = performance.now();
+              },
               onWorkletError: (kind) => {
                 if (this.ctx !== ctxRef || this.trackNodes.get(track.id) !== nodes) return;
                 disabledWorklets.add(kind);
@@ -1601,6 +1630,8 @@ class StudioAudioEngine {
           }
           nodes.fxChainHandle = built;
           nodes.activeChainInput = built.input;
+          nodes.autoPitchAttachedAt = built.autoPitchNode ? performance.now() : 0;
+          nodes.autoPitchHeartbeatAt = nodes.autoPitchAttachedAt;
         } else {
           // Deterministically crossfade back to clean zero-latency direct bypass
           if (isRunning) {
@@ -1611,6 +1642,8 @@ class StudioAudioEngine {
           }
           nodes.fxChainHandle = null;
           nodes.activeChainInput = null;
+          nodes.autoPitchAttachedAt = 0;
+          nodes.autoPitchHeartbeatAt = 0;
         }
 
         // Properly disconnect fxChainIn -> oldHandle.input and dispose all internal nodes after fade
@@ -1678,68 +1711,96 @@ class StudioAudioEngine {
     if (!this.ctx || this.ctx.state === 'closed' || !this.masterBusIn || !this.masterEqLow || !this.masterEqMid || !this.masterEqHigh || !this.masterComp || !this.masterWarmth || !this.masterMakeup || !this.masterLimiter || !this.masterOut) {
       return;
     }
+    const clampFin = (v: number | undefined, lo: number, hi: number, fb: number) =>
+      typeof v === 'number' && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : fb;
     const now = this.ctx.currentTime;
     const mp = this.lastMasterParams;
-    const bypassed = master.bypassMasterFx;
-    const intensity = bypassed ? 0 : Math.max(0, Math.min(1, master.intensity ?? 1));
-    const useMb = !bypassed && Boolean(master.multibandEnabled);
+    const bypassed = Boolean(master.bypassMasterFx);
+    const intensity = bypassed ? 0 : clampFin(master.intensity, 0, 1, 1);
 
-    setParamTargetIfChanged(this.masterBusIn.gain, mp, 'inGain', bypassed ? 1 : dbToGain(master.inputGainDb ?? 0), now, 0.025);
+    // On mobile phones, keep ALL mastering profiles on the bulletproof native single-band master bus
+    // (avoiding dynamic live connect/disconnect of the 8-biquad + 3-compressor multiband subtree that
+    // causes stalling/complete mute on mobile WebKit/Chromium). Offline 24-bit WAV export still runs full LR4 3-band.
+    let useMb = !bypassed && !this.isMobileDevice && Boolean(master.multibandEnabled);
 
-    setParamTargetIfChanged(this.masterEqLow.gain, mp, 'eqLow', bypassed ? 0 : master.eqLowGain * intensity, now, 0.025);
-    setParamTargetIfChanged(this.masterEqMid.frequency, mp, 'eqMidF', master.eqMidFreq, now, 0.025);
-    setParamTargetIfChanged(this.masterEqMid.gain, mp, 'eqMidG', bypassed ? 0 : master.eqMidGain * intensity, now, 0.025);
-    setParamTargetIfChanged(this.masterEqHigh.gain, mp, 'eqHigh', bypassed ? 0 : master.eqHighGain * intensity, now, 0.025);
+    const inGainDb = clampFin(master.inputGainDb, -18, 12, 0);
+    const eqLowDb = clampFin(master.eqLowGain, -12, 12, 0);
+    const eqMidHz = clampFin(master.eqMidFreq, 80, Math.min(14000, this.ctx.sampleRate * 0.44), 1200);
+    const eqMidDb = clampFin(master.eqMidGain, -12, 12, 0);
+    const eqHighDb = clampFin(master.eqHighGain, -12, 12, 0);
+    const compThr = clampFin(master.compThreshold, -48, 0, -14);
+    const safeCompRatio = clampFin(master.compRatio, 1, 16, 2);
+    const compAtkSec = clampFin(master.compAttack, 0.5, 500, 22) / 1000;
+    const compRelSec = clampFin(master.compRelease, 10, 1000, 160) / 1000;
+    const warmthVal = clampFin(master.warmth, 0, 1, 0.12);
+    const makeupDb = clampFin(master.makeupGain, -18, 18, 0);
+    const ceilDb = clampFin(master.limiterCeiling, -12, -0.05, -1.0);
+    const volDb = clampFin(master.volumeDb, -60, 6, 0);
+    const widthVal = clampFin(master.stereoWidth, 0, 1.8, 1.0);
 
-    const safeCompRatio = Math.max(1, master.compRatio);
+    setParamTargetIfChanged(this.masterBusIn.gain, mp, 'inGain', bypassed ? 1 : dbToGain(inGainDb), now, 0.025);
+
+    setParamTargetIfChanged(this.masterEqLow.gain, mp, 'eqLow', bypassed ? 0 : eqLowDb * intensity, now, 0.025);
+    setParamTargetIfChanged(this.masterEqMid.frequency, mp, 'eqMidF', eqMidHz, now, 0.025);
+    setParamTargetIfChanged(this.masterEqMid.gain, mp, 'eqMidG', bypassed ? 0 : eqMidDb * intensity, now, 0.025);
+    setParamTargetIfChanged(this.masterEqHigh.gain, mp, 'eqHigh', bypassed ? 0 : eqHighDb * intensity, now, 0.025);
+
     const effRatio = 1 + (safeCompRatio - 1) * intensity;
-    setParamTargetIfChanged(this.masterComp.threshold, mp, 'compThr', bypassed ? 0 : master.compThreshold, now, 0.025);
+    setParamTargetIfChanged(this.masterComp.threshold, mp, 'compThr', bypassed ? 0 : compThr, now, 0.025);
     setParamTargetIfChanged(this.masterComp.ratio, mp, 'compRat', bypassed ? 1 : effRatio, now, 0.025);
-    setParamTargetIfChanged(this.masterComp.attack, mp, 'compAtk', master.compAttack / 1000, now, 0.025);
-    setParamTargetIfChanged(this.masterComp.release, mp, 'compRel', master.compRelease / 1000, now, 0.025);
+    setParamTargetIfChanged(this.masterComp.attack, mp, 'compAtk', compAtkSec, now, 0.025);
+    setParamTargetIfChanged(this.masterComp.release, mp, 'compRel', compRelSec, now, 0.025);
 
-    // Physically connect/disconnect unused 3-band multiband compressors so they use ZERO CPU when off
+    // Only flip masterMbConnected AFTER connect/disconnect succeeds; if connect throws, stay on single-band so audio never mutes!
     if (this.masterMbInput && useMb !== this.masterMbConnected) {
-      this.masterMbConnected = useMb;
       try {
         if (useMb) {
           this.masterEqHigh.connect(this.masterMbInput);
+          this.masterMbConnected = true;
         } else {
           this.masterEqHigh.disconnect(this.masterMbInput);
+          this.masterMbConnected = false;
         }
       } catch {
-        // ignore if already in desired state
+        if (useMb) {
+          useMb = false;
+          this.masterMbConnected = false;
+        }
       }
     }
+    if (useMb && !this.masterMbConnected) {
+      useMb = false;
+    }
+
     setParamTargetIfChanged(this.masterCompBypassGain?.gain, mp, 'compByp', useMb ? 0 : 1, now, 0.025);
     setParamTargetIfChanged(this.masterMbEnableGain?.gain, mp, 'mbEn', useMb ? 1 : 0, now, 0.025);
     if (useMb && this.masterMbLowComp && this.masterMbMidComp && this.masterMbHighComp) {
-      setParamTargetIfChanged(this.masterMbLowComp.threshold, mp, 'mbLThr', master.compThreshold - 2, now, 0.025);
-      setParamTargetIfChanged(this.masterMbLowComp.ratio, mp, 'mbLRat', Math.max(1.2, 1 + (safeCompRatio + 0.8 - 1) * intensity), now, 0.025);
-      setParamTargetIfChanged(this.masterMbMidComp.threshold, mp, 'mbMThr', master.compThreshold, now, 0.025);
-      setParamTargetIfChanged(this.masterMbMidComp.ratio, mp, 'mbMRat', Math.max(1.1, effRatio), now, 0.025);
-      setParamTargetIfChanged(this.masterMbHighComp.threshold, mp, 'mbHThr', master.compThreshold - 1, now, 0.025);
-      setParamTargetIfChanged(this.masterMbHighComp.ratio, mp, 'mbHRat', Math.max(1.2, 1 + (safeCompRatio + 0.4 - 1) * intensity), now, 0.025);
+      setParamTargetIfChanged(this.masterMbLowComp.threshold, mp, 'mbLThr', Math.max(-48, compThr - 2), now, 0.025);
+      setParamTargetIfChanged(this.masterMbLowComp.ratio, mp, 'mbLRat', Math.min(20, Math.max(1.2, 1 + (safeCompRatio + 0.8 - 1) * intensity)), now, 0.025);
+      setParamTargetIfChanged(this.masterMbMidComp.threshold, mp, 'mbMThr', compThr, now, 0.025);
+      setParamTargetIfChanged(this.masterMbMidComp.ratio, mp, 'mbMRat', Math.min(20, Math.max(1.1, effRatio)), now, 0.025);
+      setParamTargetIfChanged(this.masterMbHighComp.threshold, mp, 'mbHThr', Math.max(-48, compThr - 1), now, 0.025);
+      setParamTargetIfChanged(this.masterMbHighComp.ratio, mp, 'mbHRat', Math.min(20, Math.max(1.2, 1 + (safeCompRatio + 0.4 - 1) * intensity)), now, 0.025);
     }
 
-    const nextWarmth = bypassed ? 0 : master.warmth * intensity;
+    const nextWarmth = bypassed ? 0 : warmthVal * intensity;
     if (Math.abs(nextWarmth - this.lastWarmthAmount) > 0.002) {
       this.lastWarmthAmount = nextWarmth;
       this.masterWarmth.curve = createSaturationCurve(nextWarmth);
     }
-    setParamTargetIfChanged(this.masterMakeup.gain, mp, 'makeup', bypassed ? 1 : dbToGain(master.makeupGain * intensity), now, 0.025);
-    setParamTargetIfChanged(this.masterLimiter.threshold, mp, 'limThr', bypassed ? -0.1 : master.limiterCeiling, now, 0.025);
+    setParamTargetIfChanged(this.masterMakeup.gain, mp, 'makeup', bypassed ? 1 : dbToGain(makeupDb * intensity), now, 0.025);
+    setParamTargetIfChanged(this.masterLimiter.threshold, mp, 'limThr', bypassed ? -0.1 : ceilDb, now, 0.025);
 
     if (this.masterDspWorklet) {
       const p = this.masterDspWorklet.parameters;
-      const effWidth = 1.0 + (master.stereoWidth - 1.0) * intensity;
-      setParamTargetIfChanged(p.get('stereoWidth'), mp, 'msWidth', bypassed ? 1.0 : effWidth, now, 0.025);
+      const effWidth = 1.0 + (widthVal - 1.0) * intensity;
+      setParamTargetIfChanged(p.get('stereoWidth'), mp, 'msWidth', bypassed ? 1.0 : Math.max(0, Math.min(1.8, effWidth)), now, 0.025);
       setParamValueIfChanged(p.get('subMono'), mp, 'subMono', !bypassed && master.subMonoEnabled !== false ? 1 : 0, now);
-      setParamTargetIfChanged(p.get('ceilingDb'), mp, 'ceilDb', bypassed ? -0.1 : master.limiterCeiling, now, 0.015);
+      setParamTargetIfChanged(p.get('ceilingDb'), mp, 'ceilDb', bypassed ? -0.1 : ceilDb, now, 0.015);
       setParamValueIfChanged(p.get('limiterBypass'), mp, 'limByp', bypassed ? 1 : 0, now);
     }
 
-    setParamTargetIfChanged(this.masterOut.gain, mp, 'mOut', dbToGain(master.volumeDb), now, 0.02);
+    setParamTargetIfChanged(this.masterOut.gain, mp, 'mOut', dbToGain(volDb), now, 0.02);
 
     if (this.delayNode && this.delayNodeR && this.delayFeedback && this.delayFeedbackR && this.delayCrossLtoR && this.delayCrossRtoL && this.delayPanL && this.delayPanR) {
       const delaySec = Math.max(0.05, Math.min(1.9, beatsToSeconds(master.delayTimeBeats, bpm)));
@@ -1926,13 +1987,38 @@ class StudioAudioEngine {
 
     // Watchdog: if masterDspWorklet silently stalls on desktop without firing onprocessorerror,
     // immediately restore the native C++ masterLimiter so playback cannot stay muted.
+    const nowPerf = performance.now();
+    const lastMasterAlive = Math.max(this.lastMasterHeartbeatAt, this.masterDspAttachedAt);
     if (
       this.masterDspWorklet &&
       ctx.state === 'running' &&
-      this.lastMasterHeartbeatAt > 0 &&
-      performance.now() - this.lastMasterHeartbeatAt > 1200
+      lastMasterAlive > 0 &&
+      nowPerf - lastMasterAlive > 1500
     ) {
       this.fallbackToMasterLimiter(ctx);
+    }
+
+    // Watchdog: if any track AutoPitch AudioWorklet stops sending heartbeats during playback,
+    // bypass autopitch on this context and rebuild that track cleanly so vocals never stay muted.
+    if (ctx.state === 'running') {
+      const disabled = this.getDisabledWorklets(ctx);
+      if (!disabled.has('autopitch')) {
+        for (const nodes of this.trackNodes.values()) {
+          if (!nodes.fxChainHandle?.autoPitchNode || nodes.autoPitchAttachedAt <= 0) continue;
+          const lastApAlive = Math.max(nodes.autoPitchHeartbeatAt, nodes.autoPitchAttachedAt);
+          if (nowPerf - lastApAlive > 1800) {
+            disabled.add('autopitch');
+            try {
+              nodes.fxChainBypassGain.gain.setValueAtTime(1, now);
+            } catch {
+              // ignore
+            }
+            nodes.fxChainSig = '';
+            this.syncProject(project);
+            break;
+          }
+        }
+      }
     }
 
     const contentEndBeats = computeEffectiveTotalBeats(project);
