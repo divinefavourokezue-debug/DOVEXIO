@@ -10,18 +10,68 @@ import {
 import { dbToGain } from './musicTheory';
 
 export interface BuiltFxChain {
-  input: AudioNode;
-  output: AudioNode;
+  input: GainNode;
+  output: GainNode;
   autoPitchNode: AudioWorkletNode | null;
   dispose: () => void;
 }
 
-// ---------- Cached Procedural Curves & Impulse Responses ----------
+// ---------- Cached Procedural Curves & Impulse Responses (bounded) ----------
+const MAX_IR_CACHE_ENTRIES = 16;
+const MAX_CURVE_CACHE_ENTRIES = 64;
 const irCache = new Map<string, AudioBuffer>();
 const curveCache = new Map<string, Float32Array<ArrayBuffer>>();
 
+function setBounded<T>(cache: Map<string, T>, key: string, value: T, maxSize: number): void {
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= maxSize) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, value);
+}
+
 function makeBuffer(size: number): Float32Array<ArrayBuffer> {
   return new Float32Array(new ArrayBuffer(size * 4));
+}
+
+/**
+ * Lightweight factory wrapper that records every Web Audio node created while building
+ * an FX chain so dispose() reliably disconnects 100% of intermediate nodes and breaks
+ * every feedback loop without altering DSP routing or sound character.
+ */
+function createTrackedContext(rawCtx: BaseAudioContext, createdNodes: AudioNode[]): BaseAudioContext {
+  const track = <T extends AudioNode>(node: T): T => {
+    createdNodes.push(node);
+    return node;
+  };
+  return {
+    get sampleRate() {
+      return rawCtx.sampleRate;
+    },
+    get currentTime() {
+      return rawCtx.currentTime;
+    },
+    get destination() {
+      return rawCtx.destination;
+    },
+    createGain: () => track(rawCtx.createGain()),
+    createBiquadFilter: () => track(rawCtx.createBiquadFilter()),
+    createDynamicsCompressor: () => track(rawCtx.createDynamicsCompressor()),
+    createWaveShaper: () => track(rawCtx.createWaveShaper()),
+    createDelay: (maxDelayTime?: number) => track(rawCtx.createDelay(maxDelayTime)),
+    createConvolver: () => track(rawCtx.createConvolver()),
+    createStereoPanner: () => track(rawCtx.createStereoPanner()),
+    createOscillator: () => track(rawCtx.createOscillator()),
+    createBufferSource: () => track(rawCtx.createBufferSource()),
+    createChannelSplitter: (numberOfOutputs?: number) =>
+      track(rawCtx.createChannelSplitter(numberOfOutputs)),
+    createChannelMerger: (numberOfInputs?: number) =>
+      track(rawCtx.createChannelMerger(numberOfInputs)),
+    createBuffer: (numberOfChannels: number, length: number, sampleRate: number) =>
+      rawCtx.createBuffer(numberOfChannels, length, sampleRate),
+  } as unknown as BaseAudioContext;
 }
 
 function computeCompAutoMakeupDb(thresholdDb: number, ratio: number): number {
@@ -43,7 +93,7 @@ function getSaturationCurve(amount: number, asymmetric = false): Float32Array<Ar
       curve[i] = (i * 2) / (n - 1) - 1;
     }
     curve[mid] = 0;
-    curveCache.set(key, curve);
+    setBounded(curveCache, key, curve, MAX_CURVE_CACHE_ENTRIES);
     return curve;
   }
 
@@ -60,7 +110,7 @@ function getSaturationCurve(amount: number, asymmetric = false): Float32Array<Ar
     curve[i] = Math.max(-1, Math.min(1, x * (1 - blend) + unitySoft * blend));
   }
   curve[mid] = 0;
-  curveCache.set(key, curve);
+  setBounded(curveCache, key, curve, MAX_CURVE_CACHE_ENTRIES);
   return curve;
 }
 
@@ -95,7 +145,7 @@ function getBitcrushCurve(bits: number, drive = 0): Float32Array<ArrayBuffer> {
     }
   }
   curve[mid] = 0;
-  curveCache.set(key, curve);
+  setBounded(curveCache, key, curve, MAX_CURVE_CACHE_ENTRIES);
   return curve;
 }
 
@@ -126,7 +176,7 @@ function getWavefoldCurve(drive: number): Float32Array<ArrayBuffer> {
     }
   }
   curve[mid] = 0;
-  curveCache.set(key, curve);
+  setBounded(curveCache, key, curve, MAX_CURVE_CACHE_ENTRIES);
   return curve;
 }
 
@@ -148,7 +198,7 @@ function getSoftLimiterCurve(): Float32Array<ArrayBuffer> {
     }
   }
   curve[mid] = 0;
-  curveCache.set(key, curve);
+  setBounded(curveCache, key, curve, MAX_CURVE_CACHE_ENTRIES);
   return curve;
 }
 
@@ -246,7 +296,7 @@ function getReverbIR(
     }
   }
 
-  irCache.set(key, buf);
+  setBounded(irCache, key, buf, MAX_IR_CACHE_ENTRIES);
   return buf;
 }
 
@@ -420,7 +470,9 @@ function makeDryWet(
 function buildSlotNode(
   ctx: BaseAudioContext,
   slot: FxSlot,
-  oscList: OscillatorNode[]
+  oscList: OscillatorNode[],
+  rawCtx: BaseAudioContext = ctx,
+  isOffline = false
 ): SlotGraph | null {
   if (!slot.enabled) return null;
   const p = slot.params;
@@ -695,9 +747,9 @@ function buildSlotNode(
       const sensitivity = Math.max(0, Math.min(1, num('sensitivity', 0.55)));
       const preserveVoice = Math.max(0, Math.min(1, num('preserveVoice', 0.72)));
       const rumbleCut = num('rumbleCut', 1) >= 0.5 ? 1 : 0;
-      const isLive = !(typeof OfflineAudioContext !== 'undefined' && ctx instanceof OfflineAudioContext);
+      const isLive = !isOffline;
       if (isLive) {
-        const dnNode = createDenoiserWorkletNodeSync(ctx as AudioContext);
+        const dnNode = createDenoiserWorkletNodeSync(rawCtx as AudioContext);
         if (dnNode) {
           dnNode.parameters.get('denoiseEnabled')?.setValueAtTime(1, 0);
           dnNode.parameters.get('amount')?.setValueAtTime(amount, 0);
@@ -710,6 +762,7 @@ function buildSlotNode(
             cleanup: [
               () => {
                 try {
+                  dnNode.port.onmessage = null;
                   dnNode.disconnect();
                 } catch {
                   // ignore
@@ -731,9 +784,9 @@ function buildSlotNode(
       const freq = num('frequency', 6800);
       const red = num('reduction', -5);
       const mix = num('mix', 1);
-      const isLive = !(typeof OfflineAudioContext !== 'undefined' && ctx instanceof OfflineAudioContext);
+      const isLive = !isOffline;
       if (isLive) {
-        const deNode = createDynamicDeEsserWorkletNodeSync(ctx as AudioContext);
+        const deNode = createDynamicDeEsserWorkletNodeSync(rawCtx as AudioContext);
         if (deNode) {
           deNode.parameters.get('frequency')?.setValueAtTime(freq, 0);
           deNode.parameters.get('reduction')?.setValueAtTime(red, 0);
@@ -744,6 +797,7 @@ function buildSlotNode(
             cleanup: [
               () => {
                 try {
+                  deNode.port.onmessage = null;
                   deNode.disconnect();
                 } catch {
                   // ignore
@@ -803,8 +857,6 @@ function buildSlotNode(
               : slot.effectId === 'shimmer'
                 ? 'shimmer'
                 : 'studio';
-      const isOffline =
-        typeof OfflineAudioContext !== 'undefined' && ctx instanceof OfflineAudioContext;
       const cleanup: Array<() => void> = [];
       return makeDryWet(
         ctx,
@@ -839,7 +891,7 @@ function buildSlotNode(
             const pre = ctx.createDelay(0.25);
             pre.delayTime.value = preDelaySec;
             const conv = ctx.createConvolver();
-            conv.buffer = getReverbIR(ctx, variant, decaySec, sizeVal);
+            conv.buffer = getReverbIR(rawCtx, variant, decaySec, sizeVal);
             const hp = ctx.createBiquadFilter();
             hp.type = 'highpass';
             hp.frequency.value = variant === 'spring' ? 280 : variant === 'vocal' ? 230 : 175;
@@ -1294,8 +1346,6 @@ function buildSlotNode(
 
     case 'ok_room': {
       const a = num('amount', 0.35);
-      const isOffline =
-        typeof OfflineAudioContext !== 'undefined' && ctx instanceof OfflineAudioContext;
       const cleanup: Array<() => void> = [];
       return makeDryWet(
         ctx,
@@ -1316,7 +1366,7 @@ function buildSlotNode(
             tank.output.connect(wetOut);
           } else {
             const conv = ctx.createConvolver();
-            conv.buffer = getReverbIR(ctx, 'room', 0.65 + a * 0.9, 0.5);
+            conv.buffer = getReverbIR(rawCtx, 'room', 0.65 + a * 0.9, 0.5);
             const hp = ctx.createBiquadFilter();
             hp.type = 'highpass';
             hp.frequency.value = 220;
@@ -1387,6 +1437,8 @@ function buildSlotNode(
   }
 }
 
+const lastAutoPitchParamsMap = new WeakMap<AudioWorkletNode, Record<string, number>>();
+
 /**
  * Dynamically updates AutoPitch AudioWorklet parameters in real time without
  * tearing down the DSP chain (zero audio dropouts when tweaking knobs!).
@@ -1400,21 +1452,38 @@ export function updateBuiltFxChainAutoPitch(
 ): void {
   const node = built?.autoPitchNode;
   if (!node) return;
+  let cache = lastAutoPitchParamsMap.get(node);
+  if (!cache) {
+    cache = {};
+    lastAutoPitchParamsMap.set(node, cache);
+  }
+  const setVal = (key: string, value: number) => {
+    const prev = cache![key];
+    if (prev !== undefined && Math.abs(prev - value) < 1e-5) return;
+    cache![key] = value;
+    node.parameters.get(key)?.setValueAtTime(value, ctxNow);
+  };
+  const setTgt = (key: string, value: number) => {
+    const prev = cache![key];
+    if (prev !== undefined && Math.abs(prev - value) < 1e-5) return;
+    cache![key] = value;
+    node.parameters.get(key)?.setTargetAtTime(value, ctxNow, 0.02);
+  };
+
   if (!autoPitch) {
-    node.parameters.get('enabled')?.setValueAtTime(0, ctxNow);
+    setVal('enabled', 0);
     return;
   }
   const def = AUTOPITCH_EFFECTS_MAP[autoPitch.effectId];
   const f = def?.flavor ?? {};
-  const p = node.parameters;
-  p.get('enabled')?.setValueAtTime(1, ctxNow);
-  p.get('strength')?.setTargetAtTime(autoPitch.strength, ctxNow, 0.02);
-  p.get('retuneSpeed')?.setTargetAtTime(autoPitch.retuneSpeed, ctxNow, 0.02);
-  p.get('wetDry')?.setTargetAtTime(autoPitch.wetDry, ctxNow, 0.02);
-  p.get('pitchShiftSemis')?.setTargetAtTime(f.pitchShiftSemis ?? 0, ctxNow, 0.02);
-  p.get('harmonyLevel')?.setTargetAtTime(autoPitch.harmonyLevel, ctxNow, 0.02);
-  p.get('harmonyInterval')?.setTargetAtTime(autoPitch.harmonyInterval, ctxNow, 0.02);
-  p.get('doubleDetuneCents')?.setTargetAtTime(f.doubleDetuneCents ?? 12, ctxNow, 0.02);
+  setVal('enabled', 1);
+  setTgt('strength', autoPitch.strength);
+  setTgt('retuneSpeed', autoPitch.retuneSpeed);
+  setTgt('wetDry', autoPitch.wetDry);
+  setTgt('pitchShiftSemis', f.pitchShiftSemis ?? 0);
+  setTgt('harmonyLevel', autoPitch.harmonyLevel);
+  setTgt('harmonyInterval', autoPitch.harmonyInterval);
+  setTgt('doubleDetuneCents', f.doubleDetuneCents ?? 12);
   updateWorkletScale(
     node,
     autoPitch.vocalKey ?? trackRootKey,
@@ -1428,16 +1497,19 @@ export function updateBuiltFxChainAutoPitch(
  * AudioContext and OfflineAudioContext WAV rendering.
  */
 export function buildFxDspChain(
-  ctx: BaseAudioContext,
+  rawCtx: BaseAudioContext,
   slots: FxSlot[] | undefined,
   fxMix = 1.0,
   autoPitch?: AutoPitchSettings
 ): BuiltFxChain {
+  const createdNodes: AudioNode[] = [];
+  const ctx = createTrackedContext(rawCtx, createdNodes);
   const input = ctx.createGain();
   const output = ctx.createGain();
   const oscList: OscillatorNode[] = [];
   const cleanupFns: Array<() => void> = [];
   let autoPitchNode: AudioWorkletNode | null = null;
+  let disposed = false;
 
   const activeSlots = (slots ?? []).filter((s) => s.enabled);
   const hasAutoPitchFlavor = Boolean(autoPitch);
@@ -1449,12 +1521,15 @@ export function buildFxDspChain(
       output,
       autoPitchNode: null,
       dispose: () => {
+        if (disposed) return;
+        disposed = true;
         try {
           input.disconnect();
           output.disconnect();
         } catch {
           // ignore
         }
+        createdNodes.length = 0;
       },
     };
   }
@@ -1475,7 +1550,7 @@ export function buildFxDspChain(
 
   let tail: AudioNode = wetHpGuard;
   const isOffline =
-    typeof OfflineAudioContext !== 'undefined' && ctx instanceof OfflineAudioContext;
+    typeof OfflineAudioContext !== 'undefined' && rawCtx instanceof OfflineAudioContext;
 
   if (autoPitch) {
     const def = AUTOPITCH_EFFECTS_MAP[autoPitch.effectId];
@@ -1485,12 +1560,13 @@ export function buildFxDspChain(
       // Real-time Pitch-Synchronous AutoPitch + Pitch-Shifted Harmony/Doubler Worklet!
       if (!isOffline) {
         const apNode = createTrackAutoPitchWorkletNodeSync(
-          ctx as AudioContext,
+          rawCtx as AudioContext,
           autoPitch.vocalKey,
           autoPitch.scaleMode as ScaleType
         );
         if (apNode) {
           autoPitchNode = apNode;
+          createdNodes.push(apNode);
           const p = apNode.parameters;
           p.get('enabled')?.setValueAtTime(1, 0);
           p.get('strength')?.setValueAtTime(autoPitch.strength, 0);
@@ -1504,6 +1580,7 @@ export function buildFxDspChain(
           tail = apNode;
           cleanupFns.push(() => {
             try {
+              apNode.port.onmessage = null;
               apNode.disconnect();
             } catch {
               // ignore
@@ -1628,7 +1705,7 @@ export function buildFxDspChain(
   }
 
   for (const slot of activeSlots) {
-    const built = buildSlotNode(ctx, slot, oscList);
+    const built = buildSlotNode(ctx, slot, oscList, rawCtx, isOffline);
     if (!built) continue;
     tail.connect(built.input);
     tail = built.output;
@@ -1644,6 +1721,8 @@ export function buildFxDspChain(
   tail.connect(wetLpGuard).connect(safetyLim).connect(wetGain).connect(output);
 
   const dispose = () => {
+    if (disposed) return;
+    disposed = true;
     for (const osc of oscList) {
       try {
         osc.stop();
@@ -1652,18 +1731,25 @@ export function buildFxDspChain(
         // ignore already stopped
       }
     }
-    cleanupFns.forEach((fn) => fn());
-    try {
-      input.disconnect();
-      dryGain.disconnect();
-      wetGain.disconnect();
-      wetHpGuard.disconnect();
-      wetLpGuard.disconnect();
-      safetyLim.disconnect();
-      output.disconnect();
-    } catch {
-      // ignore
+    oscList.length = 0;
+    for (const fn of cleanupFns) {
+      try {
+        fn();
+      } catch {
+        // ignore
+      }
     }
+    cleanupFns.length = 0;
+    // Disconnect every tracked node (breaks all feedback loops in delays, phasers, FDN tanks, chorus)
+    for (const node of createdNodes) {
+      try {
+        node.disconnect();
+      } catch {
+        // ignore already disconnected
+      }
+    }
+    createdNodes.length = 0;
+    autoPitchNode = null;
   };
 
   return { input, output, autoPitchNode, dispose };

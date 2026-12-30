@@ -201,6 +201,11 @@ export const PresetLibraryDrawer: React.FC<PresetLibraryDrawerProps> = ({
         fxMix: selectedTrack.fxMix,
         fxPresetId: selectedTrack.fxPresetId,
         fxPresetName: selectedTrack.fxPresetName,
+        fxBypass: selectedTrack.fxBypass ? { ...selectedTrack.fxBypass } : undefined,
+        fxAllBypassed: selectedTrack.fxAllBypassed,
+        gate: selectedTrack.gate ? { ...selectedTrack.gate } : undefined,
+        denoiser: selectedTrack.denoiser ? { ...selectedTrack.denoiser } : undefined,
+        sidechain: selectedTrack.sidechain ? { ...selectedTrack.sidechain } : undefined,
         vocal: selectedTrack.vocal ? { ...selectedTrack.vocal } : undefined,
       });
     }

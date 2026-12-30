@@ -52,6 +52,9 @@ export function createSaturationCurve(amount: number): Float32Array<ArrayBuffer>
  *  - 'room': intimate 6ms pre-delay, warm woody damping, realistic drum/acoustic glue
  *  - 'shimmer': ethereal octave-feel bright tail with wide stereo modulation sparkle
  */
+const STUDIO_REVERB_IR_CACHE = new Map<string, AudioBuffer>();
+const MAX_STUDIO_IR_CACHE = 12;
+
 export function createStudioReverbIR(
   ctx: BaseAudioContext,
   decaySeconds = 1.9,
@@ -65,6 +68,14 @@ export function createStudioReverbIR(
 
   const duration = Math.max(0.45, Math.min(4.8, baseDecay));
   const sampleRate = ctx.sampleRate;
+  const cacheKey = `${sampleRate}_${space}_${Math.round(duration * 10)}`;
+  const cached = STUDIO_REVERB_IR_CACHE.get(cacheKey);
+  if (cached) {
+    STUDIO_REVERB_IR_CACHE.delete(cacheKey);
+    STUDIO_REVERB_IR_CACHE.set(cacheKey, cached);
+    return cached;
+  }
+
   const length = Math.floor(sampleRate * duration);
   const impulse = ctx.createBuffer(2, length, sampleRate);
 
@@ -156,6 +167,11 @@ export function createStudioReverbIR(
     }
   }
 
+  if (STUDIO_REVERB_IR_CACHE.size >= MAX_STUDIO_IR_CACHE) {
+    const oldest = STUDIO_REVERB_IR_CACHE.keys().next().value;
+    if (oldest !== undefined) STUDIO_REVERB_IR_CACHE.delete(oldest);
+  }
+  STUDIO_REVERB_IR_CACHE.set(cacheKey, impulse);
   return impulse;
 }
 

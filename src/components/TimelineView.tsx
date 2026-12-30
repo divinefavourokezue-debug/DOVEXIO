@@ -48,7 +48,7 @@ import {
 import { audioEngine } from '../lib/audioEngine';
 import { TRACK_FX_PRESETS } from '../lib/presetLibrary';
 import { FX_LIBRARY_PRESETS, pushRecentFxPresetId } from '../lib/fxPresetsCatalog';
-import { CustomTrackFxPreset } from '../lib/customPresets';
+import { CustomTrackFxPreset, buildTrackPresetPatch } from '../lib/customPresets';
 import { WaveformLines } from './WaveformLines';
 
 interface TimelineViewProps {
@@ -2191,49 +2191,8 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                               const customPreset = customPresets.find((p) => p.id === val);
                               const preset = customPreset ?? allOptions.find((p) => p.id === val);
                               if (!preset) return;
-                              const presetChain =
-                                'fxChain' in preset && Array.isArray(preset.fxChain)
-                                  ? preset.fxChain.map((s) => ({ ...s, params: { ...s.params } }))
-                                  : undefined;
-                              const presetMix =
-                                'fxMix' in preset && typeof preset.fxMix === 'number'
-                                  ? preset.fxMix
-                                  : undefined;
-                              const isRawPreset = preset.id === 'vox_raw_clean';
                               onSelectTrack(track.id);
-                              onUpdateTrack(track.id, {
-                                eq: { ...preset.eq },
-                                comp: { ...preset.comp },
-                                fx: { ...preset.fx },
-                                fxBypass: (customPreset?.fxBypass ?? ('fxBypass' in preset && preset.fxBypass ? preset.fxBypass : undefined)) ?? {
-                                  denoise: false,
-                                  gate: false,
-                                  eq: false,
-                                  comp: false,
-                                  color: false,
-                                  space: false,
-                                },
-                                ...(customPreset?.gate ? { gate: { ...customPreset.gate } } : {}),
-                                ...(customPreset?.sidechain ? { sidechain: { ...customPreset.sidechain } } : {}),
-                                ...('denoiser' in preset && preset.denoiser ? { denoiser: { ...preset.denoiser } } : {}),
-                                fxChain: isRawPreset ? [] : (presetChain ?? []),
-                                fxMix: presetMix ?? 1,
-                                fxAllBypassed: isRawPreset,
-                                reverbSend: preset.reverbSend,
-                                delaySend: preset.delaySend,
-                                fxPresetId: preset.id,
-                                fxPresetName: isRawPreset ? 'Raw Voice' : preset.name,
-                                ...(track.type === 'vocal' && preset.vocal
-                                  ? {
-                                      vocal: {
-                                        ...preset.vocal,
-                                        ...(preset.vocal.autoPitch
-                                          ? { autoPitch: { ...preset.vocal.autoPitch } }
-                                          : {}),
-                                      },
-                                    }
-                                  : {}),
-                              });
+                              onUpdateTrack(track.id, buildTrackPresetPatch(track, preset));
                               pushRecentFxPresetId(preset.id);
                             }}
                             className="studio-black-control h-5 min-w-0 flex-1 rounded-md border px-1.5 text-[10px] text-[#60A5FA] focus:border-[#3B82F6] focus:outline-none truncate"

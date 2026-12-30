@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -39,6 +39,9 @@ export const FxChainEditor: React.FC<FxChainEditorProps> = ({
   const [expandedId, setExpandedId] = useState<string | null>(
     track.fxChain?.[0]?.id ?? null
   );
+  useEffect(() => {
+    setExpandedId(track.fxChain?.[0]?.id ?? null);
+  }, [track.id]);
   const [showAddPicker, setShowAddPicker] = useState(false);
   const [addCategory, setAddCategory] = useState<FxCategory | 'all'>('all');
   const [addQuery, setAddQuery] = useState('');
@@ -72,7 +75,12 @@ export const FxChainEditor: React.FC<FxChainEditorProps> = ({
 
   const addEffect = (effectId: FxEffectId) => {
     const slot = createFxSlot(effectId);
-    commitChain([...chain, slot]);
+    const baseName = (track.fxPresetName ?? 'Custom').replace(/\s*\*$/, '');
+    onUpdateTrack(track.id, {
+      fxChain: [...chain, slot],
+      fxAllBypassed: false,
+      fxPresetName: baseName === 'Custom' ? 'Custom' : `${baseName} *`,
+    });
     setExpandedId(slot.id);
     setShowAddPicker(false);
     setAddQuery('');

@@ -18,7 +18,7 @@ import {
 } from '../types/studio';
 import { EnhancedFxPreset } from '../types/fx';
 import { TRACK_FX_PRESETS, TrackFxPreset } from '../lib/presetLibrary';
-import { CustomTrackFxPreset } from '../lib/customPresets';
+import { CustomTrackFxPreset, buildTrackPresetPatch } from '../lib/customPresets';
 import { FX_LIBRARY_PRESETS, pushRecentFxPresetId } from '../lib/fxPresetsCatalog';
 import { RotaryKnob } from './RotaryKnob';
 
@@ -246,47 +246,7 @@ export const TrackInspector: React.FC<TrackInspectorProps> = ({
               onChange={(e) => {
                 const preset = allPresets.find((p) => p.id === e.target.value);
                 if (!preset) return;
-                const presetChain =
-                  'fxChain' in preset && Array.isArray(preset.fxChain)
-                    ? preset.fxChain.map((slot) => ({ ...slot, params: { ...slot.params } }))
-                    : undefined;
-                const presetMix =
-                  'fxMix' in preset && typeof preset.fxMix === 'number' ? preset.fxMix : undefined;
-                const isRawPreset = preset.id === 'vox_raw_clean';
-                const presetBypass = 'fxBypass' in preset && preset.fxBypass ? { ...preset.fxBypass } : undefined;
-                onUpdateTrack(track.id, {
-                  eq: { ...preset.eq },
-                  comp: { ...preset.comp },
-                  fx: { ...preset.fx },
-                  fxBypass: presetBypass ?? {
-                    denoise: false,
-                    gate: false,
-                    eq: false,
-                    comp: false,
-                    color: false,
-                    space: false,
-                  },
-                  ...('gate' in preset && preset.gate ? { gate: { ...preset.gate } } : {}),
-                  ...('sidechain' in preset && preset.sidechain ? { sidechain: { ...preset.sidechain } } : {}),
-                  ...('denoiser' in preset && preset.denoiser ? { denoiser: { ...preset.denoiser } } : {}),
-                  fxChain: isRawPreset ? [] : (presetChain ?? []),
-                  fxMix: presetMix ?? 1,
-                  fxAllBypassed: isRawPreset,
-                  reverbSend: preset.reverbSend,
-                  delaySend: preset.delaySend,
-                  fxPresetId: preset.id,
-                  fxPresetName: isRawPreset ? 'Raw Voice' : preset.name,
-                  ...(track.type === 'vocal' && preset.vocal
-                    ? {
-                        vocal: {
-                          ...preset.vocal,
-                          ...(preset.vocal.autoPitch
-                            ? { autoPitch: { ...preset.vocal.autoPitch } }
-                            : {}),
-                        },
-                      }
-                    : {}),
-                });
+                onUpdateTrack(track.id, buildTrackPresetPatch(track, preset));
                 pushRecentFxPresetId(preset.id);
               }}
               className="h-8 w-full rounded-lg border border-[#303542] bg-[#151821] px-2 text-xs text-[#F1F3F9] focus:border-[#3B82F6] focus:outline-none"

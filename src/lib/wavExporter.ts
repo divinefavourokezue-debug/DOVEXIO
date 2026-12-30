@@ -161,7 +161,7 @@ export async function renderProjectOffline(
     const mbLowComp = ctx.createDynamicsCompressor();
     mbLowComp.knee.value = 10;
     mbLowComp.threshold.value = master.compThreshold - 2;
-    mbLowComp.ratio.value = Math.max(1.5, master.compRatio + 0.8);
+    mbLowComp.ratio.value = Math.max(1.2, 1 + (Math.max(1, master.compRatio) + 0.8 - 1) * intensity);
     mbLowComp.attack.value = 0.025;
     mbLowComp.release.value = 0.16;
 
@@ -172,7 +172,7 @@ export async function renderProjectOffline(
     const mbMidComp = ctx.createDynamicsCompressor();
     mbMidComp.knee.value = 10;
     mbMidComp.threshold.value = master.compThreshold;
-    mbMidComp.ratio.value = Math.max(1.2, master.compRatio);
+    mbMidComp.ratio.value = Math.max(1.1, effRatio);
     mbMidComp.attack.value = 0.014;
     mbMidComp.release.value = 0.12;
 
@@ -181,7 +181,7 @@ export async function renderProjectOffline(
     const mbHighComp = ctx.createDynamicsCompressor();
     mbHighComp.knee.value = 8;
     mbHighComp.threshold.value = master.compThreshold - 1;
-    mbHighComp.ratio.value = Math.max(1.4, master.compRatio + 0.4);
+    mbHighComp.ratio.value = Math.max(1.2, 1 + (Math.max(1, master.compRatio) + 0.4 - 1) * intensity);
     mbHighComp.attack.value = 0.008;
     mbHighComp.release.value = 0.09;
 
@@ -230,6 +230,7 @@ export async function renderProjectOffline(
   const delRet = ctx.createGain();
   delRet.gain.value = 0.45;
 
+  const clampedDelayFb = Math.max(0, Math.min(0.85, master.delayFeedback));
   if (pingPong) {
     const delNodeR = ctx.createDelay(2.0);
     delNodeR.delayTime.value = delaySec;
@@ -237,9 +238,9 @@ export async function renderProjectOffline(
     delFiltR.type = 'lowpass';
     delFiltR.frequency.value = 3400;
     const crossLR = ctx.createGain();
-    crossLR.gain.value = master.delayFeedback;
+    crossLR.gain.value = clampedDelayFb;
     const crossRL = ctx.createGain();
-    crossRL.gain.value = master.delayFeedback;
+    crossRL.gain.value = clampedDelayFb;
     const panL = ctx.createStereoPanner();
     panL.pan.value = -0.72;
     const panR = ctx.createStereoPanner();
@@ -254,7 +255,7 @@ export async function renderProjectOffline(
     delFiltR.connect(panR).connect(delRet);
   } else {
     const delFb = ctx.createGain();
-    delFb.gain.value = master.delayFeedback;
+    delFb.gain.value = clampedDelayFb;
     delIn.connect(delNode);
     delNode.connect(delFilt).connect(delFb).connect(delNode);
     delFilt.connect(delRet);
@@ -411,11 +412,15 @@ export async function renderProjectOffline(
     sidechainGain.gain.value = 1;
     if (track.sidechain?.enabled && track.sidechain.amount > 0.01 && kickHits.length > 0) {
       const relSec = Math.max(0.05, (track.sidechain.releaseMs || 180) / 1000);
-      for (const hit of kickHits) {
+      for (let hi = 0; hi < kickHits.length; hi++) {
+        const hit = kickHits[hi];
+        const nextHit = kickHits[hi + 1];
+        const gap = nextHit ? Math.max(0.02, nextHit.when - hit.when) : Infinity;
+        const effectiveRel = Math.min(relSec, Math.max(0.015, gap - 0.01));
         const duckGain = Math.max(0.06, 1 - Math.min(0.92, track.sidechain.amount * hit.velocity * 0.88));
         sidechainGain.gain.setValueAtTime(1.0, hit.when);
         sidechainGain.gain.linearRampToValueAtTime(duckGain, hit.when + 0.008);
-        sidechainGain.gain.exponentialRampToValueAtTime(1.0, hit.when + 0.008 + relSec);
+        sidechainGain.gain.exponentialRampToValueAtTime(1.0, hit.when + 0.008 + effectiveRel);
       }
     }
 

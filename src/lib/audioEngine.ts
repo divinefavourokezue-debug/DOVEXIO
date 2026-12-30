@@ -48,6 +48,11 @@ import {
 } from './fxDspChain';
 import { createDefaultAutoPitchSettings } from './autoPitchCatalog';
 
+interface FadingFxChainEntry {
+  handle: BuiltFxChain;
+  timer: number;
+}
+
 interface TrackNodes {
   input: GainNode;
   hpFilter: BiquadFilterNode;
@@ -64,6 +69,8 @@ interface TrackNodes {
   chorusHp: BiquadFilterNode;
   chorusDelayL: DelayNode;
   chorusDelayR: DelayNode;
+  chorusDepthL: GainNode;
+  chorusDepthR: GainNode;
   chorusPanL: StereoPannerNode;
   chorusPanR: StereoPannerNode;
   chorusWet: GainNode;
@@ -73,6 +80,8 @@ interface TrackNodes {
   fxChainBypassGain: GainNode;
   safetyLimiter: DynamicsCompressorNode;
   fxChainHandle: BuiltFxChain | null;
+  activeChainInput: AudioNode | null;
+  fadingOutHandles: Set<FadingFxChainEntry>;
   fxChainSig: string;
   sidechainGain: GainNode;
   rawBypassGain: GainNode;
@@ -85,6 +94,82 @@ interface TrackNodes {
   dataArray: globalThis.Float32Array;
   lastDriveAmount: number;
   chorusConnected: boolean;
+  lastParams: Record<string, number>;
+}
+
+function safeDisconnect(node: AudioNode | null | undefined, dest?: AudioNode): void {
+  if (!node) return;
+  try {
+    if (dest) {
+      node.disconnect(dest);
+    } else {
+      node.disconnect();
+    }
+  } catch {
+    // ignore if already disconnected or invalid edge
+  }
+}
+
+function smoothRampTo(
+  param: AudioParam,
+  target: number,
+  now: number,
+  durationSec = 0.014
+): void {
+  try {
+    const p = param as AudioParam & { cancelAndHoldAtTime?: (t: number) => AudioParam };
+    if (typeof p.cancelAndHoldAtTime === 'function') {
+      p.cancelAndHoldAtTime(now);
+    } else {
+      const current = Number.isFinite(param.value) ? param.value : target;
+      param.cancelScheduledValues(now);
+      param.setValueAtTime(current, now);
+    }
+    param.linearRampToValueAtTime(target, now + durationSec);
+  } catch {
+    try {
+      param.value = target;
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function setParamTargetIfChanged(
+  param: AudioParam | undefined,
+  cache: Record<string, number>,
+  key: string,
+  value: number,
+  now: number,
+  tau: number
+): void {
+  if (!param || !Number.isFinite(value)) return;
+  const prev = cache[key];
+  if (prev !== undefined && Math.abs(prev - value) < 1e-5) return;
+  cache[key] = value;
+  try {
+    param.setTargetAtTime(value, now, tau);
+  } catch {
+    param.value = value;
+  }
+}
+
+function setParamValueIfChanged(
+  param: AudioParam | undefined,
+  cache: Record<string, number>,
+  key: string,
+  value: number,
+  now: number
+): void {
+  if (!param || !Number.isFinite(value)) return;
+  const prev = cache[key];
+  if (prev !== undefined && Math.abs(prev - value) < 1e-5) return;
+  cache[key] = value;
+  try {
+    param.setValueAtTime(value, now);
+  } catch {
+    param.value = value;
+  }
 }
 
 interface ActiveLiveVoice {
@@ -229,6 +314,10 @@ class StudioAudioEngine {
   private currentReverbDecay = 1.9;
   private currentReverbSpace: ReverbSpaceId = 'plate';
   private lastWarmthAmount = 0.12;
+  private lastMasterParams: Record<string, number> = {};
+  private ensureCtxPromise: Promise<AudioContext> | null = null;
+  private lifecycleListenersBound = false;
+  private rebuiltWorkletContexts = new WeakSet<AudioContext>();
 
   // Scheduler state
   private project: Project | null = null;
@@ -254,6 +343,7 @@ class StudioAudioEngine {
   private micAnalyser: AnalyserNode | null = null;
   private micMonitorGain: GainNode | null = null;
   private micData: Float32Array<ArrayBuffer> | null = null;
+  private lastMicParams: Record<string, number> = {};
   private mediaRecorder: MediaRecorder | null = null;
   private recordedChunks: Blob[] = [];
   private monitorEnabled = false;
@@ -323,30 +413,132 @@ class StudioAudioEngine {
     centsOff: 0,
   };
 
-  public async ensureContext(): Promise<AudioContext> {
-    if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '');
-      // Mobile gets 'playback' for crack-free hardware headroom; desktop gets 'balanced' for snappy response
-      this.ctx = new AudioCtx({ latencyHint: isMobile ? 'playback' : 'balanced' });
-      this.setupMasterGraph(this.ctx);
-    }
-    if (this.ctx.state === 'suspended') {
-      await this.ctx.resume();
-    }
-    await ensureVocalWorkletModule(this.ctx);
-    if (this.masterDspReadyPromise) {
-      await this.masterDspReadyPromise;
-    }
-    this.ensureTrackWorkletsAttached();
-    if (this.project) {
-      this.syncProject(this.project);
-    }
-    return this.ctx;
+  private bindLifecycleListeners(): void {
+    if (this.lifecycleListenersBound || typeof window === 'undefined') return;
+    this.lifecycleListenersBound = true;
+    const tryResume = () => {
+      if (!this.ctx || this.ctx.state === 'closed') return;
+      const state = this.ctx.state as AudioContextState | 'interrupted';
+      if (state === 'suspended' || state === 'interrupted') {
+        this.ctx.resume().then(() => {
+          if (this.ctx && this.ctx.state === 'running' && this.project) {
+            this.lastTickContextTime = this.ctx.currentTime;
+            this.syncProject(this.project);
+          }
+        }).catch(() => {
+          // Will retry on next user gesture
+        });
+      }
+    };
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') tryResume();
+    });
+    window.addEventListener('pageshow', tryResume);
+    window.addEventListener('pointerdown', tryResume, { passive: true });
+    window.addEventListener('keydown', tryResume, { passive: true });
   }
 
-  private ensureTrackWorkletsAttached(): void {
-    if (!this.ctx) return;
+  private resetForClosedContext(): void {
+    for (const [id, nodes] of this.trackNodes.entries()) {
+      this.disposeTrackNodes(id, nodes);
+    }
+    this.trackNodes.clear();
+    this.masterBusIn = null;
+    this.masterEqLow = null;
+    this.masterEqMid = null;
+    this.masterEqHigh = null;
+    this.masterComp = null;
+    this.masterCompBypassGain = null;
+    this.masterMbInput = null;
+    this.masterMbSum = null;
+    this.masterMbEnableGain = null;
+    this.masterMbLowComp = null;
+    this.masterMbMidComp = null;
+    this.masterMbHighComp = null;
+    this.masterMbConnected = false;
+    this.masterWarmth = null;
+    this.masterMakeup = null;
+    this.masterLimiter = null;
+    if (this.masterDspWorklet) {
+      this.masterDspWorklet.port.onmessage = null;
+      safeDisconnect(this.masterDspWorklet);
+      this.masterDspWorklet = null;
+    }
+    this.masterDspReadyPromise = null;
+    this.masterOut = null;
+    this.reverbInput = null;
+    this.reverbConvolver = null;
+    this.reverbReturn = null;
+    this.delayInput = null;
+    this.delayNode = null;
+    this.delayNodeR = null;
+    this.delayFeedback = null;
+    this.delayFeedbackR = null;
+    this.delayCrossLtoR = null;
+    this.delayCrossRtoL = null;
+    this.delayPanL = null;
+    this.delayPanR = null;
+    this.delayFilter = null;
+    this.delayFilterR = null;
+    this.delayReturn = null;
+    this.lastMasterParams = {};
+    this.ctx = null;
+  }
+
+  public async ensureContext(): Promise<AudioContext> {
+    this.bindLifecycleListeners();
+    if (this.ensureCtxPromise) return this.ensureCtxPromise;
+
+    const run = async (): Promise<AudioContext> => {
+      if (this.ctx && this.ctx.state === 'closed') {
+        this.resetForClosedContext();
+      }
+      if (!this.ctx) {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '');
+        // Mobile gets 'playback' for crack-free hardware headroom; desktop gets 'balanced' for snappy response
+        const newCtx = new AudioCtx({ latencyHint: isMobile ? 'playback' : 'balanced' });
+        this.ctx = newCtx;
+        newCtx.addEventListener('statechange', () => {
+          if (this.ctx !== newCtx) return;
+          if (newCtx.state === 'running' && this.project) {
+            this.lastTickContextTime = newCtx.currentTime;
+            this.syncProject(this.project);
+          }
+        });
+        this.setupMasterGraph(newCtx);
+      }
+      const state = this.ctx.state as AudioContextState | 'interrupted';
+      if (state === 'suspended' || state === 'interrupted') {
+        try {
+          await this.ctx.resume();
+        } catch {
+          // Browsers may block resume outside user gestures; visibility/gesture handler retries automatically
+        }
+      }
+      const workletsReady = await ensureVocalWorkletModule(this.ctx);
+      if (this.masterDspReadyPromise) {
+        await this.masterDspReadyPromise;
+      }
+      if (this.ctx && this.ctx.state !== 'closed') {
+        this.ensureTrackWorkletsAttached(workletsReady);
+        if (this.project) {
+          this.syncProject(this.project);
+        }
+      }
+      return this.ctx!;
+    };
+
+    this.ensureCtxPromise = run().finally(() => {
+      this.ensureCtxPromise = null;
+    });
+    return this.ensureCtxPromise;
+  }
+
+  private ensureTrackWorkletsAttached(workletsReady = false): void {
+    if (!this.ctx || this.ctx.state === 'closed') return;
     for (const nodes of this.trackNodes.values()) {
       let changed = false;
       if (!nodes.trackDenoiser) {
@@ -388,8 +580,35 @@ class StudioAudioEngine {
           cursor = cursor.connect(nodes.trackGate);
         }
         cursor.connect(nodes.eqLow);
+        // Ensure denoiser/gate worklet parameters get pushed right after attaching
+        delete nodes.lastParams['dnOn'];
+        delete nodes.lastParams['dnAmt'];
+        delete nodes.lastParams['dnSens'];
+        delete nodes.lastParams['dnPres'];
+        delete nodes.lastParams['dnRumble'];
+        delete nodes.lastParams['gateOn'];
+        delete nodes.lastParams['gateThr'];
+        delete nodes.lastParams['gateRel'];
       } catch {
         // Ignore if graph already modified
+      }
+    }
+
+    // Rebuild once per context any FX chain built before the AudioWorklet module finished loading
+    if (workletsReady && !this.rebuiltWorkletContexts.has(this.ctx)) {
+      this.rebuiltWorkletContexts.add(this.ctx);
+      if (this.project) {
+        for (const track of this.project.tracks) {
+          const nodes = this.trackNodes.get(track.id);
+          if (!nodes || !nodes.fxChainHandle || track.fxAllBypassed) continue;
+          const needsAutoPitch = Boolean(track.vocal?.pitchCorrectEnabled);
+          const needsSlotWorklet = Boolean(
+            track.fxChain?.some((s) => s.enabled && (s.effectId === 'denoiser' || s.effectId === 'deesser'))
+          );
+          if ((needsAutoPitch && !nodes.fxChainHandle.autoPitchNode) || needsSlotWorklet) {
+            nodes.fxChainSig = '';
+          }
+        }
       }
     }
   }
@@ -583,15 +802,18 @@ class StudioAudioEngine {
       this.masterGrDb = grDb;
     })
       .then((node) => {
-        if (!node || !this.masterMakeup || !this.masterLimiter || !this.masterOut) return;
-        this.masterDspWorklet = node;
-        try {
-          this.masterMakeup.disconnect(this.masterLimiter);
-          this.masterLimiter.disconnect(this.masterOut);
-        } catch {
-          // Ignore if already disconnected
+        if (this.ctx !== ctx || !node || !this.masterMakeup || !this.masterLimiter || !this.masterOut) {
+          if (node) {
+            node.port.onmessage = null;
+            safeDisconnect(node);
+          }
+          return;
         }
+        this.masterDspWorklet = node;
+        safeDisconnect(this.masterMakeup, this.masterLimiter);
+        safeDisconnect(this.masterLimiter, this.masterOut);
         this.masterMakeup.connect(node).connect(this.masterOut);
+        this.lastMasterParams = {};
         if (this.project) {
           this.applyMasterSettings(this.project.master, this.project.bpm);
         }
@@ -692,7 +914,13 @@ class StudioAudioEngine {
   public async loadReferenceFile(file: File): Promise<{ name: string; duration: number }> {
     const ctx = await this.ensureContext();
     const arr = await file.arrayBuffer();
+    if (this.ctx !== ctx || ctx.state === 'closed') {
+      throw new Error('Audio context changed while loading reference track.');
+    }
     const buf = await ctx.decodeAudioData(arr.slice(0));
+    if (this.ctx !== ctx || (ctx.state as AudioContextState) === 'closed') {
+      throw new Error('Audio context changed while decoding reference track.');
+    }
     this.stopReferenceSource();
     this.refBuffer = buf;
     this.refName = file.name.replace(/\.[^.]+$/, '');
@@ -726,15 +954,19 @@ class StudioAudioEngine {
   }
 
   private startReferenceSource(): void {
-    if (!this.ctx || !this.refBuffer || !this.refGainNode || !this.project) return;
+    if (!this.ctx || this.ctx.state === 'closed' || !this.refBuffer || !this.refGainNode || !this.project) return;
     this.stopReferenceSource();
     const src = this.ctx.createBufferSource();
     src.buffer = this.refBuffer;
     src.loop = true;
     const offsetSec = beatsToSeconds(this.currentBeat, this.project.bpm) % Math.max(0.1, this.refBuffer.duration);
     src.connect(this.refGainNode);
-    src.start(this.ctx.currentTime, offsetSec);
-    this.refSource = src;
+    try {
+      src.start(this.ctx.currentTime, offsetSec);
+      this.refSource = src;
+    } catch {
+      safeDisconnect(src);
+    }
   }
 
   private stopReferenceSource(): void {
@@ -906,6 +1138,8 @@ class StudioAudioEngine {
       chorusHp,
       chorusDelayL,
       chorusDelayR,
+      chorusDepthL,
+      chorusDepthR,
       chorusPanL,
       chorusPanR,
       chorusWet,
@@ -915,6 +1149,8 @@ class StudioAudioEngine {
       fxChainBypassGain,
       safetyLimiter,
       fxChainHandle: null,
+      activeChainInput: null,
+      fadingOutHandles: new Set(),
       fxChainSig: 'BYPASSED',
       sidechainGain,
       rawBypassGain,
@@ -927,42 +1163,155 @@ class StudioAudioEngine {
       dataArray,
       lastDriveAmount: 0,
       chorusConnected: false,
+      lastParams: {},
     };
     this.trackNodes.set(track.id, nodes);
     return nodes;
   }
 
+  private retireFxChainHandle(
+    nodes: TrackNodes,
+    handle: BuiltFxChain,
+    immediate: boolean
+  ): void {
+    const finalize = () => {
+      safeDisconnect(nodes.fxChainIn, handle.input);
+      safeDisconnect(handle.output, nodes.fxChainOut);
+      if (nodes.activeChainInput === handle.input) {
+        nodes.activeChainInput = null;
+      }
+      handle.dispose();
+    };
+
+    if (immediate || !this.ctx || this.ctx.state !== 'running') {
+      finalize();
+      return;
+    }
+
+    // Cap concurrent fading chains so rapid preset scrubbing never piles up DSP load
+    while (nodes.fadingOutHandles.size >= 2) {
+      const oldest = nodes.fadingOutHandles.values().next().value;
+      if (!oldest) break;
+      window.clearTimeout(oldest.timer);
+      nodes.fadingOutHandles.delete(oldest);
+      safeDisconnect(nodes.fxChainIn, oldest.handle.input);
+      safeDisconnect(oldest.handle.output, nodes.fxChainOut);
+      oldest.handle.dispose();
+    }
+
+    const now = this.ctx.currentTime;
+    smoothRampTo(handle.output.gain, 0, now, 0.014);
+    const entry: FadingFxChainEntry = {
+      handle,
+      timer: 0,
+    };
+    entry.timer = window.setTimeout(() => {
+      nodes.fadingOutHandles.delete(entry);
+      finalize();
+    }, 45);
+    nodes.fadingOutHandles.add(entry);
+  }
+
+  private disposeTrackNodes(id: string, nodes: TrackNodes): void {
+    for (const entry of nodes.fadingOutHandles) {
+      window.clearTimeout(entry.timer);
+      safeDisconnect(nodes.fxChainIn, entry.handle.input);
+      safeDisconnect(entry.handle.output, nodes.fxChainOut);
+      entry.handle.dispose();
+    }
+    nodes.fadingOutHandles.clear();
+
+    if (nodes.fxChainHandle) {
+      safeDisconnect(nodes.fxChainIn, nodes.fxChainHandle.input);
+      safeDisconnect(nodes.fxChainHandle.output, nodes.fxChainOut);
+      nodes.fxChainHandle.dispose();
+      nodes.fxChainHandle = null;
+    }
+    if (nodes.activeChainInput) {
+      safeDisconnect(nodes.fxChainIn, nodes.activeChainInput);
+      nodes.activeChainInput = null;
+    }
+
+    try {
+      nodes.chorusLfo.stop();
+    } catch {
+      // ignore if already stopped
+    }
+    if (nodes.trackDenoiser) {
+      nodes.trackDenoiser.port.onmessage = null;
+    }
+    if (nodes.trackGate) {
+      nodes.trackGate.port.onmessage = null;
+    }
+
+    const allNodes: Array<AudioNode | null> = [
+      nodes.input,
+      nodes.hpFilter,
+      nodes.trackDenoiser,
+      nodes.trackGate,
+      nodes.eqLow,
+      nodes.eqMid,
+      nodes.eqHigh,
+      nodes.deEss,
+      nodes.drive,
+      nodes.lofiFilter,
+      nodes.comp,
+      nodes.compTrim,
+      nodes.chorusHp,
+      nodes.chorusDelayL,
+      nodes.chorusDelayR,
+      nodes.chorusDepthL,
+      nodes.chorusDepthR,
+      nodes.chorusPanL,
+      nodes.chorusPanR,
+      nodes.chorusWet,
+      nodes.chorusLfo,
+      nodes.fxChainIn,
+      nodes.fxChainOut,
+      nodes.fxChainBypassGain,
+      nodes.safetyLimiter,
+      nodes.sidechainGain,
+      nodes.rawBypassGain,
+      nodes.fxBusGain,
+      nodes.pan,
+      nodes.fader,
+      nodes.reverbSend,
+      nodes.delaySend,
+      nodes.analyser,
+    ];
+    for (const n of allNodes) safeDisconnect(n);
+
+    this.trackNodes.delete(id);
+    delete this.trackPeaks[id];
+    delete this.cachedTrackMeters[id];
+    if (this.micTargetTrackId === id) {
+      this.routeMicrophoneToTrack(null);
+    }
+  }
+
   public syncProject(project: Project): void {
     this.project = project;
-    if (!this.ctx) return;
+    if (!this.ctx || this.ctx.state === 'closed') return;
     const now = this.ctx.currentTime;
     const anySolo = project.tracks.some((t) => t.solo);
 
-    // Clean up deleted tracks
+    // Clean up deleted tracks completely (including fading chains, timers, chorus LFO & meter maps)
     const validIds = new Set(project.tracks.map((t) => t.id));
-    for (const [id, nodes] of this.trackNodes.entries()) {
+    for (const [id, nodes] of Array.from(this.trackNodes.entries())) {
       if (!validIds.has(id)) {
-        try {
-          nodes.chorusLfo.stop();
-          nodes.fxChainHandle?.dispose();
-          nodes.trackDenoiser?.disconnect();
-          nodes.trackGate?.disconnect();
-          nodes.fader.disconnect();
-        } catch {
-          // ignore cleanup errors
-        }
-        this.trackNodes.delete(id);
+        this.disposeTrackNodes(id, nodes);
       }
     }
 
     for (const track of project.tracks) {
       const nodes = this.getOrCreateTrackNodes(track);
       if (!nodes) continue;
+      const lp = nodes.lastParams;
 
       const allOff = Boolean(track.fxAllBypassed);
       // Smoothly crossfade between pure direct Raw Voice wire & full FX processing bus
-      nodes.rawBypassGain.gain.setTargetAtTime(allOff ? 1 : 0, now, 0.015);
-      nodes.fxBusGain.gain.setTargetAtTime(allOff ? 0 : 1, now, 0.015);
+      setParamTargetIfChanged(nodes.rawBypassGain.gain, lp, 'rawBypass', allOff ? 1 : 0, now, 0.015);
+      setParamTargetIfChanged(nodes.fxBusGain.gain, lp, 'fxBus', allOff ? 0 : 1, now, 0.015);
       const denoiseOff = allOff || Boolean(track.fxBypass?.denoise);
       const gateOff = allOff || Boolean(track.fxBypass?.gate);
       const eqOff = allOff || Boolean(track.fxBypass?.eq);
@@ -970,7 +1319,7 @@ class StudioAudioEngine {
       const colorOff = allOff || Boolean(track.fxBypass?.color);
       const spaceOff = allOff || Boolean(track.fxBypass?.space);
 
-      nodes.hpFilter.frequency.setTargetAtTime(eqOff ? 20 : track.eq.highPassFreq, now, 0.02);
+      setParamTargetIfChanged(nodes.hpFilter.frequency, lp, 'hpFreq', eqOff ? 20 : track.eq.highPassFreq, now, 0.02);
 
       const scaleForAp: 'major' | 'minor' | 'chromatic' =
         project.scale === 'major'
@@ -996,11 +1345,11 @@ class StudioAudioEngine {
         const dp = nodes.trackDenoiser.parameters;
         const dn = track.denoiser;
         const dnEnabled = !denoiseOff && Boolean(dn?.enabled);
-        dp.get('denoiseEnabled')?.setValueAtTime(dnEnabled ? 1 : 0, now);
-        dp.get('amount')?.setTargetAtTime(dn?.amount ?? 0.65, now, 0.02);
-        dp.get('sensitivity')?.setTargetAtTime(dn?.sensitivity ?? 0.55, now, 0.02);
-        dp.get('preserveVoice')?.setTargetAtTime(dn?.preserveVoice ?? 0.72, now, 0.02);
-        dp.get('rumbleCut')?.setValueAtTime(dn?.rumbleCut === false ? 0 : 1, now);
+        setParamValueIfChanged(dp.get('denoiseEnabled'), lp, 'dnOn', dnEnabled ? 1 : 0, now);
+        setParamTargetIfChanged(dp.get('amount'), lp, 'dnAmt', dn?.amount ?? 0.65, now, 0.02);
+        setParamTargetIfChanged(dp.get('sensitivity'), lp, 'dnSens', dn?.sensitivity ?? 0.55, now, 0.02);
+        setParamTargetIfChanged(dp.get('preserveVoice'), lp, 'dnPres', dn?.preserveVoice ?? 0.72, now, 0.02);
+        setParamValueIfChanged(dp.get('rumbleCut'), lp, 'dnRumble', dn?.rumbleCut === false ? 0 : 1, now);
       }
 
       if (nodes.trackGate) {
@@ -1012,23 +1361,23 @@ class StudioAudioEngine {
           track.gate?.enabled ? (track.gate.thresholdDb ?? -52) : -52;
         const gateRel =
           track.gate?.enabled ? (track.gate.releaseMs ?? 220) : 220;
-        gp.get('gateEnabled')?.setValueAtTime(gateEnabled ? 1 : 0, now);
-        gp.get('gateThresholdDb')?.setTargetAtTime(gateThresh, now, 0.02);
-        gp.get('gateReleaseMs')?.setTargetAtTime(gateRel, now, 0.02);
+        setParamValueIfChanged(gp.get('gateEnabled'), lp, 'gateOn', gateEnabled ? 1 : 0, now);
+        setParamTargetIfChanged(gp.get('gateThresholdDb'), lp, 'gateThr', gateThresh, now, 0.02);
+        setParamTargetIfChanged(gp.get('gateReleaseMs'), lp, 'gateRel', gateRel, now, 0.02);
       }
 
-      nodes.eqLow.gain.setTargetAtTime(eqOff ? 0 : track.eq.lowGain, now, 0.02);
-      nodes.eqMid.frequency.setTargetAtTime(track.eq.midFreq, now, 0.02);
-      nodes.eqMid.gain.setTargetAtTime(eqOff ? 0 : track.eq.midGain, now, 0.02);
-      nodes.eqHigh.gain.setTargetAtTime(eqOff ? 0 : track.eq.highGain, now, 0.02);
+      setParamTargetIfChanged(nodes.eqLow.gain, lp, 'eqLow', eqOff ? 0 : track.eq.lowGain, now, 0.02);
+      setParamTargetIfChanged(nodes.eqMid.frequency, lp, 'eqMidF', track.eq.midFreq, now, 0.02);
+      setParamTargetIfChanged(nodes.eqMid.gain, lp, 'eqMidG', eqOff ? 0 : track.eq.midGain, now, 0.02);
+      setParamTargetIfChanged(nodes.eqHigh.gain, lp, 'eqHigh', eqOff ? 0 : track.eq.highGain, now, 0.02);
 
       const fxSat = track.fx?.saturation ?? 0;
       const vocalDrive = track.vocal?.drive ?? 0;
       if (!colorOff && track.vocal && !hasDynamicDeEsser) {
-        nodes.deEss.frequency.setTargetAtTime(track.vocal.deEssFreq, now, 0.02);
-        nodes.deEss.gain.setTargetAtTime(Math.max(-4.5, track.vocal.deEssGain), now, 0.02);
+        setParamTargetIfChanged(nodes.deEss.frequency, lp, 'deEssF', track.vocal.deEssFreq, now, 0.02);
+        setParamTargetIfChanged(nodes.deEss.gain, lp, 'deEssG', Math.max(-4.5, track.vocal.deEssGain), now, 0.02);
       } else {
-        nodes.deEss.gain.setTargetAtTime(0, now, 0.02);
+        setParamTargetIfChanged(nodes.deEss.gain, lp, 'deEssG', 0, now, 0.02);
       }
 
       const nextDrive = colorOff ? 0 : Math.min(1, vocalDrive + fxSat);
@@ -1041,7 +1390,7 @@ class StudioAudioEngine {
 
       const lofi = colorOff ? 0 : track.fx?.lofiTone ?? 0;
       const lofiFreq = lofi <= 0.01 ? 20000 : 14000 * Math.pow(0.09, lofi);
-      nodes.lofiFilter.frequency.setTargetAtTime(lofiFreq, now, 0.025);
+      setParamTargetIfChanged(nodes.lofiFilter.frequency, lp, 'lofiF', lofiFreq, now, 0.025);
 
       const stereoAmount = spaceOff
         ? 0
@@ -1059,31 +1408,31 @@ class StudioAudioEngine {
           // ignore if already in desired state
         }
       }
-      nodes.chorusWet.gain.setTargetAtTime(stereoAmount * 0.4, now, 0.025);
+      setParamTargetIfChanged(nodes.chorusWet.gain, lp, 'chorusWet', stereoAmount * 0.4, now, 0.025);
 
       if (!compOff && track.comp.enabled) {
-        nodes.comp.threshold.setTargetAtTime(track.comp.threshold, now, 0.02);
-        nodes.comp.ratio.setTargetAtTime(track.comp.ratio, now, 0.02);
-        nodes.comp.attack.setTargetAtTime(track.comp.attack, now, 0.02);
-        nodes.comp.release.setTargetAtTime(track.comp.release, now, 0.02);
+        setParamTargetIfChanged(nodes.comp.threshold, lp, 'compThr', track.comp.threshold, now, 0.02);
+        setParamTargetIfChanged(nodes.comp.ratio, lp, 'compRat', track.comp.ratio, now, 0.02);
+        setParamTargetIfChanged(nodes.comp.attack, lp, 'compAtk', track.comp.attack, now, 0.02);
+        setParamTargetIfChanged(nodes.comp.release, lp, 'compRel', track.comp.release, now, 0.02);
         // Compensate Web Audio DynamicsCompressor's excess internal static auto-makeup so quiet noise doesn't surge
         const excessGainDb = Math.min(
           10,
           Math.max(0, -track.comp.threshold - 6) * (1 - 1 / Math.max(1.05, track.comp.ratio)) * 0.48
         );
-        nodes.compTrim.gain.setTargetAtTime(dbToGain(-excessGainDb), now, 0.025);
+        setParamTargetIfChanged(nodes.compTrim.gain, lp, 'compTrim', dbToGain(-excessGainDb), now, 0.025);
       } else {
-        nodes.comp.threshold.setTargetAtTime(0, now, 0.02);
-        nodes.comp.ratio.setTargetAtTime(1, now, 0.02);
-        nodes.compTrim.gain.setTargetAtTime(1, now, 0.025);
+        setParamTargetIfChanged(nodes.comp.threshold, lp, 'compThr', 0, now, 0.02);
+        setParamTargetIfChanged(nodes.comp.ratio, lp, 'compRat', 1, now, 0.02);
+        setParamTargetIfChanged(nodes.compTrim.gain, lp, 'compTrim', 1, now, 0.025);
       }
 
-      nodes.pan.pan.setTargetAtTime(track.pan, now, 0.02);
+      setParamTargetIfChanged(nodes.pan.pan, lp, 'pan', track.pan, now, 0.02);
       const audible = anySolo ? track.solo : !track.muted;
       const gain = audible ? dbToGain(track.volumeDb) : 0;
-      nodes.fader.gain.setTargetAtTime(gain, now, 0.015);
-      nodes.reverbSend.gain.setTargetAtTime(spaceOff ? 0 : track.reverbSend, now, 0.02);
-      nodes.delaySend.gain.setTargetAtTime(spaceOff ? 0 : track.delaySend, now, 0.02);
+      setParamTargetIfChanged(nodes.fader.gain, lp, 'fader', gain, now, 0.015);
+      setParamTargetIfChanged(nodes.reverbSend.gain, lp, 'revSend', spaceOff ? 0 : track.reverbSend, now, 0.02);
+      setParamTargetIfChanged(nodes.delaySend.gain, lp, 'delSend', spaceOff ? 0 : track.delaySend, now, 0.02);
 
       // Sync modular 42-effect DSP insert chain + AutoPitch v2 vocal flavor
       const nextSig = computeFxChainSignature(
@@ -1096,6 +1445,7 @@ class StudioAudioEngine {
         nodes.fxChainSig = nextSig;
         const oldHandle = nodes.fxChainHandle;
         const hasChain = !allOff && ((track.fxChain?.some((s) => s.enabled)) || Boolean(activeAutoPitch));
+        const isRunning = this.ctx.state === 'running';
 
         if (hasChain) {
           const built = buildFxDspChain(
@@ -1104,39 +1454,36 @@ class StudioAudioEngine {
             track.fxMix ?? 1,
             activeAutoPitch
           );
-          // Zero-crack click-free crossfade: start new chain at gain 0 and ramp smoothly up
-          try {
-            (built.output as GainNode).gain.setValueAtTime(0, now);
+          if (isRunning) {
+            built.output.gain.setValueAtTime(0, now);
             nodes.fxChainIn.connect(built.input);
             built.output.connect(nodes.fxChainOut);
-            (built.output as GainNode).gain.setTargetAtTime(1, now + 0.002, 0.005);
-            nodes.fxChainBypassGain.gain.setTargetAtTime(0, now, 0.005);
-          } catch {
-            // fallback direct connection
+            smoothRampTo(built.output.gain, 1, now, 0.014);
+            smoothRampTo(nodes.fxChainBypassGain.gain, 0, now, 0.014);
+          } else {
+            built.output.gain.setValueAtTime(1, now);
             nodes.fxChainIn.connect(built.input);
             built.output.connect(nodes.fxChainOut);
+            nodes.fxChainBypassGain.gain.cancelScheduledValues(now);
+            nodes.fxChainBypassGain.gain.setValueAtTime(0, now);
           }
           nodes.fxChainHandle = built;
+          nodes.activeChainInput = built.input;
         } else {
-          // Smoothly crossfade back to clean zero-latency direct bypass
-          nodes.fxChainBypassGain.gain.setTargetAtTime(1, now + 0.002, 0.005);
+          // Deterministically crossfade back to clean zero-latency direct bypass
+          if (isRunning) {
+            smoothRampTo(nodes.fxChainBypassGain.gain, 1, now, 0.014);
+          } else {
+            nodes.fxChainBypassGain.gain.cancelScheduledValues(now);
+            nodes.fxChainBypassGain.gain.setValueAtTime(1, now);
+          }
           nodes.fxChainHandle = null;
+          nodes.activeChainInput = null;
         }
 
-        // Gracefully fade down and dispose previous chain without audio clicks
+        // Properly disconnect fxChainIn -> oldHandle.input and dispose all internal nodes after fade
         if (oldHandle) {
-          try {
-            (oldHandle.output as GainNode).gain.setTargetAtTime(0, now, 0.004);
-            setTimeout(() => {
-              try {
-                oldHandle.dispose();
-              } catch {
-                // ignore
-              }
-            }, 45);
-          } catch {
-            oldHandle.dispose();
-          }
+          this.retireFxChainHandle(nodes, oldHandle, !isRunning);
         }
       }
       updateBuiltFxChainAutoPitch(
@@ -1167,15 +1514,16 @@ class StudioAudioEngine {
     const activeScale: ScaleType = ap?.scaleMode ?? this.project.scale;
     updateWorkletScale(this.micWorklet, activeKey, activeScale);
 
+    const targetTrackNodes = targetTrack ? this.trackNodes.get(targetTrack.id) : undefined;
     const allOff = Boolean(targetTrack?.fxAllBypassed);
     const gateOff = allOff || Boolean(targetTrack?.fxBypass?.gate);
-    // Avoid double-gating when the destination track already has its own AudioWorklet trackGate attached
-    const trackHasGate = Boolean(
-      targetTrack && this.trackNodes.get(targetTrack.id)?.trackGate
-    );
+    // Avoid double-gating and double-pitch-correcting when the destination track already has its own AudioWorklets
+    const trackHasGate = Boolean(targetTrackNodes?.trackGate);
+    const trackHasAutoPitch = Boolean(targetTrackNodes?.fxChainHandle?.autoPitchNode);
     const gateEnabled = !trackHasGate && !gateOff && Boolean(targetTrack?.gate?.enabled);
     const pitchEnabled =
       !allOff &&
+      !trackHasAutoPitch &&
       this.liveAutoPitchEnabled &&
       Boolean(targetTrack?.vocal?.pitchCorrectEnabled);
 
@@ -1185,35 +1533,38 @@ class StudioAudioEngine {
       : (targetTrack?.vocal?.pitchMix ?? 0.7);
 
     const params = this.micWorklet.parameters;
-    params.get('gateEnabled')?.setValueAtTime(gateEnabled ? 1 : 0, now);
-    params.get('gateThresholdDb')?.setTargetAtTime(targetTrack?.gate?.thresholdDb ?? -52, now, 0.02);
-    params.get('gateReleaseMs')?.setTargetAtTime(targetTrack?.gate?.releaseMs ?? 220, now, 0.02);
-    params.get('pitchEnabled')?.setValueAtTime(pitchEnabled ? 1 : 0, now);
-    params.get('retuneSpeed')?.setTargetAtTime(retuneSpeed, now, 0.02);
-    params.get('pitchMix')?.setTargetAtTime(effectiveMix, now, 0.02);
+    const mp = this.lastMicParams;
+    setParamValueIfChanged(params.get('gateEnabled'), mp, 'gateOn', gateEnabled ? 1 : 0, now);
+    setParamTargetIfChanged(params.get('gateThresholdDb'), mp, 'gateThr', targetTrack?.gate?.thresholdDb ?? -52, now, 0.02);
+    setParamTargetIfChanged(params.get('gateReleaseMs'), mp, 'gateRel', targetTrack?.gate?.releaseMs ?? 220, now, 0.02);
+    setParamValueIfChanged(params.get('pitchEnabled'), mp, 'pitchOn', pitchEnabled ? 1 : 0, now);
+    setParamTargetIfChanged(params.get('retuneSpeed'), mp, 'retune', retuneSpeed, now, 0.02);
+    setParamTargetIfChanged(params.get('pitchMix'), mp, 'pitchMix', effectiveMix, now, 0.02);
   }
 
   private applyMasterSettings(master: MasterSettings, bpm: number): void {
-    if (!this.ctx || !this.masterBusIn || !this.masterEqLow || !this.masterEqMid || !this.masterEqHigh || !this.masterComp || !this.masterWarmth || !this.masterMakeup || !this.masterLimiter || !this.masterOut) {
+    if (!this.ctx || this.ctx.state === 'closed' || !this.masterBusIn || !this.masterEqLow || !this.masterEqMid || !this.masterEqHigh || !this.masterComp || !this.masterWarmth || !this.masterMakeup || !this.masterLimiter || !this.masterOut) {
       return;
     }
     const now = this.ctx.currentTime;
+    const mp = this.lastMasterParams;
     const bypassed = master.bypassMasterFx;
     const intensity = bypassed ? 0 : Math.max(0, Math.min(1, master.intensity ?? 1));
     const useMb = !bypassed && Boolean(master.multibandEnabled);
 
-    this.masterBusIn.gain.setTargetAtTime(bypassed ? 1 : dbToGain(master.inputGainDb ?? 0), now, 0.025);
+    setParamTargetIfChanged(this.masterBusIn.gain, mp, 'inGain', bypassed ? 1 : dbToGain(master.inputGainDb ?? 0), now, 0.025);
 
-    this.masterEqLow.gain.setTargetAtTime(bypassed ? 0 : master.eqLowGain * intensity, now, 0.025);
-    this.masterEqMid.frequency.setTargetAtTime(master.eqMidFreq, now, 0.025);
-    this.masterEqMid.gain.setTargetAtTime(bypassed ? 0 : master.eqMidGain * intensity, now, 0.025);
-    this.masterEqHigh.gain.setTargetAtTime(bypassed ? 0 : master.eqHighGain * intensity, now, 0.025);
+    setParamTargetIfChanged(this.masterEqLow.gain, mp, 'eqLow', bypassed ? 0 : master.eqLowGain * intensity, now, 0.025);
+    setParamTargetIfChanged(this.masterEqMid.frequency, mp, 'eqMidF', master.eqMidFreq, now, 0.025);
+    setParamTargetIfChanged(this.masterEqMid.gain, mp, 'eqMidG', bypassed ? 0 : master.eqMidGain * intensity, now, 0.025);
+    setParamTargetIfChanged(this.masterEqHigh.gain, mp, 'eqHigh', bypassed ? 0 : master.eqHighGain * intensity, now, 0.025);
 
-    const effRatio = 1 + (master.compRatio - 1) * intensity;
-    this.masterComp.threshold.setTargetAtTime(bypassed ? 0 : master.compThreshold, now, 0.025);
-    this.masterComp.ratio.setTargetAtTime(bypassed ? 1 : effRatio, now, 0.025);
-    this.masterComp.attack.setTargetAtTime(master.compAttack / 1000, now, 0.025);
-    this.masterComp.release.setTargetAtTime(master.compRelease / 1000, now, 0.025);
+    const safeCompRatio = Math.max(1, master.compRatio);
+    const effRatio = 1 + (safeCompRatio - 1) * intensity;
+    setParamTargetIfChanged(this.masterComp.threshold, mp, 'compThr', bypassed ? 0 : master.compThreshold, now, 0.025);
+    setParamTargetIfChanged(this.masterComp.ratio, mp, 'compRat', bypassed ? 1 : effRatio, now, 0.025);
+    setParamTargetIfChanged(this.masterComp.attack, mp, 'compAtk', master.compAttack / 1000, now, 0.025);
+    setParamTargetIfChanged(this.masterComp.release, mp, 'compRel', master.compRelease / 1000, now, 0.025);
 
     // Physically connect/disconnect unused 3-band multiband compressors so they use ZERO CPU when off
     if (this.masterMbInput && useMb !== this.masterMbConnected) {
@@ -1228,15 +1579,15 @@ class StudioAudioEngine {
         // ignore if already in desired state
       }
     }
-    this.masterCompBypassGain?.gain.setTargetAtTime(useMb ? 0 : 1, now, 0.025);
-    this.masterMbEnableGain?.gain.setTargetAtTime(useMb ? 1 : 0, now, 0.025);
+    setParamTargetIfChanged(this.masterCompBypassGain?.gain, mp, 'compByp', useMb ? 0 : 1, now, 0.025);
+    setParamTargetIfChanged(this.masterMbEnableGain?.gain, mp, 'mbEn', useMb ? 1 : 0, now, 0.025);
     if (useMb && this.masterMbLowComp && this.masterMbMidComp && this.masterMbHighComp) {
-      this.masterMbLowComp.threshold.setTargetAtTime(master.compThreshold - 2, now, 0.025);
-      this.masterMbLowComp.ratio.setTargetAtTime(Math.max(1.2, 1 + (master.compRatio + 0.8 - 1) * intensity), now, 0.025);
-      this.masterMbMidComp.threshold.setTargetAtTime(master.compThreshold, now, 0.025);
-      this.masterMbMidComp.ratio.setTargetAtTime(Math.max(1.1, effRatio), now, 0.025);
-      this.masterMbHighComp.threshold.setTargetAtTime(master.compThreshold - 1, now, 0.025);
-      this.masterMbHighComp.ratio.setTargetAtTime(Math.max(1.2, 1 + (master.compRatio + 0.4 - 1) * intensity), now, 0.025);
+      setParamTargetIfChanged(this.masterMbLowComp.threshold, mp, 'mbLThr', master.compThreshold - 2, now, 0.025);
+      setParamTargetIfChanged(this.masterMbLowComp.ratio, mp, 'mbLRat', Math.max(1.2, 1 + (safeCompRatio + 0.8 - 1) * intensity), now, 0.025);
+      setParamTargetIfChanged(this.masterMbMidComp.threshold, mp, 'mbMThr', master.compThreshold, now, 0.025);
+      setParamTargetIfChanged(this.masterMbMidComp.ratio, mp, 'mbMRat', Math.max(1.1, effRatio), now, 0.025);
+      setParamTargetIfChanged(this.masterMbHighComp.threshold, mp, 'mbHThr', master.compThreshold - 1, now, 0.025);
+      setParamTargetIfChanged(this.masterMbHighComp.ratio, mp, 'mbHRat', Math.max(1.2, 1 + (safeCompRatio + 0.4 - 1) * intensity), now, 0.025);
     }
 
     const nextWarmth = bypassed ? 0 : master.warmth * intensity;
@@ -1244,31 +1595,32 @@ class StudioAudioEngine {
       this.lastWarmthAmount = nextWarmth;
       this.masterWarmth.curve = createSaturationCurve(nextWarmth);
     }
-    this.masterMakeup.gain.setTargetAtTime(bypassed ? 1 : dbToGain(master.makeupGain * intensity), now, 0.025);
-    this.masterLimiter.threshold.setTargetAtTime(bypassed ? -0.1 : master.limiterCeiling, now, 0.025);
+    setParamTargetIfChanged(this.masterMakeup.gain, mp, 'makeup', bypassed ? 1 : dbToGain(master.makeupGain * intensity), now, 0.025);
+    setParamTargetIfChanged(this.masterLimiter.threshold, mp, 'limThr', bypassed ? -0.1 : master.limiterCeiling, now, 0.025);
 
     if (this.masterDspWorklet) {
       const p = this.masterDspWorklet.parameters;
       const effWidth = 1.0 + (master.stereoWidth - 1.0) * intensity;
-      p.get('stereoWidth')?.setTargetAtTime(bypassed ? 1.0 : effWidth, now, 0.025);
-      p.get('subMono')?.setValueAtTime(!bypassed && master.subMonoEnabled !== false ? 1 : 0, now);
-      p.get('ceilingDb')?.setTargetAtTime(bypassed ? -0.1 : master.limiterCeiling, now, 0.015);
-      p.get('limiterBypass')?.setValueAtTime(bypassed ? 1 : 0, now);
+      setParamTargetIfChanged(p.get('stereoWidth'), mp, 'msWidth', bypassed ? 1.0 : effWidth, now, 0.025);
+      setParamValueIfChanged(p.get('subMono'), mp, 'subMono', !bypassed && master.subMonoEnabled !== false ? 1 : 0, now);
+      setParamTargetIfChanged(p.get('ceilingDb'), mp, 'ceilDb', bypassed ? -0.1 : master.limiterCeiling, now, 0.015);
+      setParamValueIfChanged(p.get('limiterBypass'), mp, 'limByp', bypassed ? 1 : 0, now);
     }
 
-    this.masterOut.gain.setTargetAtTime(dbToGain(master.volumeDb), now, 0.02);
+    setParamTargetIfChanged(this.masterOut.gain, mp, 'mOut', dbToGain(master.volumeDb), now, 0.02);
 
     if (this.delayNode && this.delayNodeR && this.delayFeedback && this.delayFeedbackR && this.delayCrossLtoR && this.delayCrossRtoL && this.delayPanL && this.delayPanR) {
       const delaySec = Math.max(0.05, Math.min(1.9, beatsToSeconds(master.delayTimeBeats, bpm)));
+      const clampedFb = Math.max(0, Math.min(0.85, master.delayFeedback));
       const pingPong = master.delayPingPong !== false;
-      this.delayNode.delayTime.setTargetAtTime(delaySec, now, 0.04);
-      this.delayNodeR.delayTime.setTargetAtTime(delaySec, now, 0.04);
-      this.delayFeedback.gain.setTargetAtTime(pingPong ? 0 : master.delayFeedback, now, 0.03);
-      this.delayFeedbackR.gain.setTargetAtTime(0, now, 0.03);
-      this.delayCrossLtoR.gain.setTargetAtTime(pingPong ? master.delayFeedback : 0, now, 0.03);
-      this.delayCrossRtoL.gain.setTargetAtTime(pingPong ? master.delayFeedback : 0, now, 0.03);
-      this.delayPanL.pan.setTargetAtTime(pingPong ? -0.72 : 0, now, 0.03);
-      this.delayPanR.pan.setTargetAtTime(pingPong ? 0.72 : 0, now, 0.03);
+      setParamTargetIfChanged(this.delayNode.delayTime, mp, 'delT', delaySec, now, 0.04);
+      setParamTargetIfChanged(this.delayNodeR.delayTime, mp, 'delTR', delaySec, now, 0.04);
+      setParamTargetIfChanged(this.delayFeedback.gain, mp, 'delFb', pingPong ? 0 : clampedFb, now, 0.03);
+      setParamTargetIfChanged(this.delayFeedbackR.gain, mp, 'delFbR', 0, now, 0.03);
+      setParamTargetIfChanged(this.delayCrossLtoR.gain, mp, 'delXLR', pingPong ? clampedFb : 0, now, 0.03);
+      setParamTargetIfChanged(this.delayCrossRtoL.gain, mp, 'delXRL', pingPong ? clampedFb : 0, now, 0.03);
+      setParamTargetIfChanged(this.delayPanL.pan, mp, 'delPanL', pingPong ? -0.72 : 0, now, 0.03);
+      setParamTargetIfChanged(this.delayPanR.pan, mp, 'delPanR', pingPong ? 0.72 : 0, now, 0.03);
     }
 
     const desiredSpace: ReverbSpaceId = master.reverbSpace ?? 'plate';
@@ -1503,10 +1855,12 @@ class StudioAudioEngine {
       if (audible && track.automation?.volume?.length) {
         const autoDb = evaluateAutomation(track.automation.volume, this.currentBeat, track.volumeDb);
         nodes.fader.gain.setTargetAtTime(dbToGain(autoDb), nowCtxTime, 0.02);
+        delete nodes.lastParams['fader'];
       }
       if (track.automation?.pan?.length) {
         const autoPan = evaluateAutomation(track.automation.pan, this.currentBeat, track.pan);
         nodes.pan.pan.setTargetAtTime(autoPan, nowCtxTime, 0.02);
+        delete nodes.lastParams['pan'];
       }
 
       for (const clip of track.clips) {
@@ -1570,7 +1924,8 @@ class StudioAudioEngine {
   }
 
   private triggerSidechainDuck(when: number, velocity: number): void {
-    if (!this.project) return;
+    if (!this.project || !this.ctx) return;
+    const safeWhen = Math.max(this.ctx.currentTime, when);
     for (const track of this.project.tracks) {
       if (!track.sidechain?.enabled || track.sidechain.amount <= 0.01) continue;
       const nodes = this.trackNodes.get(track.id);
@@ -1578,10 +1933,19 @@ class StudioAudioEngine {
       const duckGain = Math.max(0.06, 1 - Math.min(0.92, track.sidechain.amount * velocity * 0.88));
       const relSec = Math.max(0.05, (track.sidechain.releaseMs || 180) / 1000);
       const param = nodes.sidechainGain.gain;
-      param.cancelScheduledValues(when);
-      param.setValueAtTime(1.0, when);
-      param.linearRampToValueAtTime(duckGain, when + 0.008);
-      param.exponentialRampToValueAtTime(1.0, when + 0.008 + relSec);
+      try {
+        const cancellable = param as AudioParam & { cancelAndHoldAtTime?: (t: number) => AudioParam };
+        if (typeof cancellable.cancelAndHoldAtTime === 'function') {
+          cancellable.cancelAndHoldAtTime(safeWhen);
+        } else {
+          param.cancelScheduledValues(safeWhen);
+          param.setValueAtTime(Math.max(0.06, Math.min(1, param.value)), safeWhen);
+        }
+        param.linearRampToValueAtTime(duckGain, safeWhen + 0.008);
+        param.exponentialRampToValueAtTime(1.0, safeWhen + 0.008 + relSec);
+      } catch {
+        // ignore overlapping automation errors
+      }
     }
   }
 
@@ -1672,11 +2036,18 @@ class StudioAudioEngine {
     clipGain.gain.linearRampToValueAtTime(0.0001, startTime + durSec);
 
     src.connect(clipGain).connect(dest);
-    src.start(startTime, offsetSec, durSec);
-    this.scheduledAudioSources.add(src);
+    try {
+      src.start(startTime, offsetSec, durSec);
+      this.scheduledAudioSources.add(src);
+    } catch {
+      safeDisconnect(src);
+      safeDisconnect(clipGain);
+      return;
+    }
     src.onended = () => {
       this.scheduledAudioSources.delete(src);
-      clipGain.disconnect();
+      safeDisconnect(src);
+      safeDisconnect(clipGain);
     };
   }
 
@@ -1719,14 +2090,31 @@ class StudioAudioEngine {
     osc1.start(now);
     osc2.start(now);
 
+    let stopped = false;
+    osc1.onended = () => {
+      safeDisconnect(osc1);
+      safeDisconnect(osc2);
+      safeDisconnect(filter);
+      safeDisconnect(amp);
+    };
+
     this.liveVoices.set(key, {
       stop: () => {
+        if (stopped) return;
+        stopped = true;
         const t = ctx.currentTime;
         const rel = Math.max(0.04, settings.release);
         amp.gain.cancelScheduledValues(t);
         amp.gain.setTargetAtTime(0.0001, t, rel * 0.35);
-        osc1.stop(t + rel + 0.05);
-        osc2.stop(t + rel + 0.05);
+        try {
+          osc1.stop(t + rel + 0.05);
+          osc2.stop(t + rel + 0.05);
+        } catch {
+          safeDisconnect(osc1);
+          safeDisconnect(osc2);
+          safeDisconnect(filter);
+          safeDisconnect(amp);
+        }
       },
     });
   }
@@ -1819,6 +2207,11 @@ class StudioAudioEngine {
       });
     }
 
+    if (this.ctx !== ctx || ctx.state === 'closed') {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+
     this.micStream = stream;
     this.micSource = ctx.createMediaStreamSource(stream);
     this.micAnalyser = ctx.createAnalyser();
@@ -1832,13 +2225,27 @@ class StudioAudioEngine {
     // Attach real-time AudioWorklet processor for zero-jank Noise Gate + Live AutoPitch
     const rootKey = this.project?.rootKey ?? 'C';
     const scale = this.project?.scale ?? 'minor';
-    this.micWorklet = await createLiveVocalWorkletNode(ctx, rootKey, scale, (open) => {
+    const liveWorklet = await createLiveVocalWorkletNode(ctx, rootKey, scale, (open) => {
       this.liveGateOpen = open;
     });
+    if (this.ctx !== ctx || (ctx.state as AudioContextState) === 'closed' || this.micStream !== stream) {
+      if (liveWorklet) {
+        liveWorklet.port.onmessage = null;
+        safeDisconnect(liveWorklet);
+      }
+      return;
+    }
+    this.micWorklet = liveWorklet;
+    this.lastMicParams = {};
 
     // Attach lossless uncompressed PCM AudioWorklet recorder directly to raw micSource
     // Wired to a 0-gain silent sink so iOS Safari & Android Chrome pull every block reliably
-    this.pcmRecorder = await createPcmRecorderNode(ctx);
+    const pcmRec = await createPcmRecorderNode(ctx);
+    if (this.ctx !== ctx || (ctx.state as AudioContextState) === 'closed' || this.micStream !== stream) {
+      pcmRec?.dispose();
+      return;
+    }
+    this.pcmRecorder = pcmRec;
     this.micSilentSink = ctx.createGain();
     this.micSilentSink.gain.value = 0;
     this.micSilentSink.connect(ctx.destination);
@@ -1898,11 +2305,15 @@ class StudioAudioEngine {
       this.micStream.getTracks().forEach((t) => t.stop());
       this.micStream = null;
     }
-    this.micSource?.disconnect();
-    this.micWorklet?.disconnect();
-    this.micMonitorGain?.disconnect();
-    this.micRecordDest?.disconnect();
-    this.micSilentSink?.disconnect();
+    if (this.micWorklet) {
+      this.micWorklet.port.onmessage = null;
+    }
+    safeDisconnect(this.micSource);
+    safeDisconnect(this.micAnalyser);
+    safeDisconnect(this.micWorklet);
+    safeDisconnect(this.micMonitorGain);
+    safeDisconnect(this.micRecordDest);
+    safeDisconnect(this.micSilentSink);
     this.pcmRecorder?.dispose();
     this.micSource = null;
     this.micWorklet = null;
@@ -1910,6 +2321,8 @@ class StudioAudioEngine {
     this.micSilentSink = null;
     this.pcmRecorder = null;
     this.micAnalyser = null;
+    this.micData = null;
+    this.lastMicParams = {};
     this.micMonitorGain = null;
     this.micTargetTrackId = null;
     this.liveGateOpen = true;

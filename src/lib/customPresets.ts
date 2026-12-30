@@ -4,6 +4,7 @@ import { FxPresetCategory, TrackFxPreset } from './presetLibrary';
 import { triggerDownload } from './wavExporter';
 
 import type { FxSlot } from '../types/fx';
+import type { EnhancedFxPreset } from '../types/fx';
 
 export interface CustomTrackFxPreset extends TrackFxPreset {
   isCustom: true;
@@ -60,6 +61,100 @@ function persist(list: CustomTrackFxPreset[]): CustomTrackFxPreset[] {
   return list;
 }
 
+const DEFAULT_DISABLED_GATE = {
+  enabled: false,
+  thresholdDb: -42,
+  releaseMs: 140,
+};
+
+const DEFAULT_DISABLED_SIDECHAIN = {
+  enabled: false,
+  amount: 0,
+  releaseMs: 170,
+};
+
+const DEFAULT_DISABLED_DENOISER = {
+  enabled: false,
+  amount: 0.65,
+  sensitivity: 0.55,
+  preserveVoice: 0.72,
+  rumbleCut: true,
+};
+
+export function cloneVocalSettings(vocal: NonNullable<Track['vocal']>): NonNullable<Track['vocal']> {
+  return {
+    ...vocal,
+    autoPitch: vocal.autoPitch ? { ...vocal.autoPitch } : undefined,
+  };
+}
+
+/**
+ * Builds a complete, deterministic track patch when applying any preset.
+ * Explicitly resets optional modules (gate, sidechain, denoiser, and vocal.autoPitch)
+ * so previous preset state never stays stuck active after switching presets.
+ */
+export function buildTrackPresetPatch(
+  track: Track,
+  preset: TrackFxPreset | CustomTrackFxPreset | EnhancedFxPreset
+): Partial<Track> {
+  const isRawPreset = preset.id === 'vox_raw_clean';
+  const presetBypass =
+    'fxBypass' in preset && preset.fxBypass ? { ...preset.fxBypass } : undefined;
+  const presetGate =
+    'gate' in preset && preset.gate ? { ...preset.gate } : undefined;
+  const presetSc =
+    'sidechain' in preset && preset.sidechain ? { ...preset.sidechain } : undefined;
+  const presetDenoiser =
+    'denoiser' in preset && preset.denoiser ? { ...preset.denoiser } : undefined;
+  const presetChain =
+    'fxChain' in preset && Array.isArray(preset.fxChain)
+      ? preset.fxChain.map((slot) => ({ ...slot, params: { ...slot.params } }))
+      : undefined;
+  const presetMix =
+    'fxMix' in preset && typeof preset.fxMix === 'number' ? preset.fxMix : undefined;
+
+  const patch: Partial<Track> = {
+    eq: { ...preset.eq },
+    comp: { ...preset.comp },
+    fx: { ...preset.fx },
+    fxBypass: presetBypass ?? {
+      denoise: false,
+      gate: false,
+      eq: false,
+      comp: false,
+      color: false,
+      space: false,
+    },
+    gate: isRawPreset ? { ...DEFAULT_DISABLED_GATE } : (presetGate ?? { ...DEFAULT_DISABLED_GATE }),
+    sidechain: isRawPreset ? { ...DEFAULT_DISABLED_SIDECHAIN } : (presetSc ?? { ...DEFAULT_DISABLED_SIDECHAIN }),
+    denoiser: isRawPreset ? { ...DEFAULT_DISABLED_DENOISER } : (presetDenoiser ?? { ...DEFAULT_DISABLED_DENOISER }),
+    fxChain: isRawPreset ? [] : (presetChain ?? []),
+    fxMix: presetMix ?? 1,
+    fxAllBypassed: isRawPreset,
+    reverbSend: preset.reverbSend,
+    delaySend: preset.delaySend,
+    fxPresetId: preset.id,
+    fxPresetName: isRawPreset ? 'Raw Voice' : preset.name,
+  };
+
+  if (track.type === 'vocal') {
+    if (preset.vocal) {
+      patch.vocal = cloneVocalSettings(preset.vocal);
+      if (isRawPreset) {
+        patch.vocal.pitchCorrectEnabled = false;
+      }
+    } else if (isRawPreset && track.vocal) {
+      patch.vocal = {
+        ...track.vocal,
+        pitchCorrectEnabled: false,
+        autoPitch: undefined,
+      };
+    }
+  }
+
+  return patch;
+}
+
 export function createCustomPresetFromTrack(
   track: Track,
   meta: {
@@ -89,7 +184,7 @@ export function createCustomPresetFromTrack(
     sidechain: track.sidechain ? { ...track.sidechain } : undefined,
     reverbSend: track.reverbSend,
     delaySend: track.delaySend,
-    vocal: track.vocal ? { ...track.vocal } : undefined,
+    vocal: track.vocal ? cloneVocalSettings(track.vocal) : undefined,
     fxChain: track.fxChain ? track.fxChain.map((s) => ({ ...s, params: { ...s.params } })) : undefined,
     fxMix: track.fxMix,
     isCustom: true,
@@ -136,7 +231,7 @@ export function duplicateCustomPreset(
     gate: target.gate ? { ...target.gate } : undefined,
     denoiser: target.denoiser ? { ...target.denoiser } : undefined,
     sidechain: target.sidechain ? { ...target.sidechain } : undefined,
-    vocal: target.vocal ? { ...target.vocal } : undefined,
+    vocal: target.vocal ? cloneVocalSettings(target.vocal) : undefined,
     fxChain: target.fxChain ? target.fxChain.map((s) => ({ ...s, params: { ...s.params } })) : undefined,
     fxMix: target.fxMix,
     createdAt: now,
@@ -218,7 +313,7 @@ export async function importCustomPresetsFile(
       sidechain: rec.sidechain ? { ...rec.sidechain } : undefined,
       reverbSend: Number(rec.reverbSend) || 0,
       delaySend: Number(rec.delaySend) || 0,
-      vocal: rec.vocal ? { ...rec.vocal } : undefined,
+      vocal: rec.vocal ? cloneVocalSettings(rec.vocal) : undefined,
       fxChain: Array.isArray(rec.fxChain)
         ? rec.fxChain.map((s) => ({
             id: String(s.id || generateId('fx')),

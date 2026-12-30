@@ -8,6 +8,7 @@
  */
 
 const registeredContexts = new WeakSet<AudioContext>();
+const loadingModules = new WeakMap<AudioContext, Promise<boolean>>();
 let cachedBlobUrl: string | null = null;
 
 const WORKLET_CODE = `
@@ -152,18 +153,18 @@ class StemlineMasterProcessor extends AudioWorkletProcessor {
         }
       }
 
-      outL[i] = yL;
-      outR[i] = yR;
+      outL[i] = Number.isFinite(yL) ? yL : 0;
+      outR[i] = Number.isFinite(yR) ? yR : 0;
 
       wIdx++;
       if (wIdx >= bufSize) wIdx = 0;
     }
 
     this.writeIdx = wIdx;
-    this.sideLow1 = sideLow1;
-    this.sideLow2 = sideLow2;
-    this.envGain = envGain;
-    this.slowEnv = slowEnv;
+    this.sideLow1 = Number.isFinite(sideLow1) ? sideLow1 : 0;
+    this.sideLow2 = Number.isFinite(sideLow2) ? sideLow2 : 0;
+    this.envGain = Number.isFinite(envGain) ? envGain : 1.0;
+    this.slowEnv = Number.isFinite(slowEnv) ? slowEnv : 1.0;
     this.hL1 = hL1; this.hL2 = hL2; this.hL3 = hL3;
     this.hR1 = hR1; this.hR2 = hR2; this.hR3 = hR3;
     if (minG < this.minGainInBlock) this.minGainInBlock = minG;
@@ -193,11 +194,28 @@ export async function createMasterDspWorkletNode(
   ctx: AudioContext,
   onGainReduction?: (grDb: number) => void
 ): Promise<AudioWorkletNode | null> {
-  if (typeof AudioWorkletNode === 'undefined' || !ctx.audioWorklet) return null;
+  if (typeof AudioWorkletNode === 'undefined' || !ctx.audioWorklet || ctx.state === 'closed') {
+    return null;
+  }
   try {
     if (!registeredContexts.has(ctx)) {
-      await ctx.audioWorklet.addModule(getWorkletBlobUrl());
-      registeredContexts.add(ctx);
+      let inflight = loadingModules.get(ctx);
+      if (!inflight) {
+        inflight = ctx.audioWorklet
+          .addModule(getWorkletBlobUrl())
+          .then(() => {
+            registeredContexts.add(ctx);
+            loadingModules.delete(ctx);
+            return true;
+          })
+          .catch(() => {
+            loadingModules.delete(ctx);
+            return false;
+          });
+        loadingModules.set(ctx, inflight);
+      }
+      const ok = await inflight;
+      if (!ok) return null;
     }
     const node = new AudioWorkletNode(ctx, 'stemline-master-processor', {
       numberOfInputs: 1,

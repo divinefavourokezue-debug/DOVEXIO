@@ -31,7 +31,11 @@ import {
 } from '../types/studio';
 import { audioEngine } from '../lib/audioEngine';
 import { TRACK_FX_PRESETS, TrackFxPreset } from '../lib/presetLibrary';
-import { CustomTrackFxPreset, isCustomPresetId } from '../lib/customPresets';
+import {
+  CustomTrackFxPreset,
+  buildTrackPresetPatch,
+  isCustomPresetId,
+} from '../lib/customPresets';
 import { FX_LIBRARY_PRESETS, pushRecentFxPresetId } from '../lib/fxPresetsCatalog';
 import {
   AUTOPITCH_EFFECTS,
@@ -295,47 +299,7 @@ export const VocalChainPanel: React.FC<VocalChainPanelProps> = ({
       : vocalTrack.clips.find((c) => c.type === 'audio');
 
   const applyPreset = (preset: TrackFxPreset | CustomTrackFxPreset | EnhancedFxPreset) => {
-    const presetBypass = 'fxBypass' in preset && preset.fxBypass ? { ...preset.fxBypass } : undefined;
-    const presetGate = 'gate' in preset && preset.gate ? { ...preset.gate } : undefined;
-    const presetSc = 'sidechain' in preset && preset.sidechain ? { ...preset.sidechain } : undefined;
-    const presetChain =
-      'fxChain' in preset && preset.fxChain
-        ? preset.fxChain.map((slot) => ({ ...slot, params: { ...slot.params } }))
-        : undefined;
-    const presetMix =
-      'fxMix' in preset && typeof preset.fxMix === 'number' ? preset.fxMix : undefined;
-    const isRawPreset = preset.id === 'vox_raw_clean';
-    onUpdateTrack(vocalTrack.id, {
-      eq: { ...preset.eq },
-      comp: { ...preset.comp },
-      fx: { ...preset.fx },
-      fxBypass: presetBypass ?? {
-        denoise: false,
-        gate: false,
-        eq: false,
-        comp: false,
-        color: false,
-        space: false,
-      },
-      ...(presetGate ? { gate: presetGate } : {}),
-      ...(presetSc ? { sidechain: presetSc } : {}),
-      ...('denoiser' in preset && preset.denoiser ? { denoiser: { ...preset.denoiser } } : {}),
-      fxChain: isRawPreset ? [] : (presetChain ?? []),
-      fxMix: presetMix ?? 1,
-      fxAllBypassed: isRawPreset,
-      reverbSend: preset.reverbSend,
-      delaySend: preset.delaySend,
-      fxPresetId: preset.id,
-      fxPresetName: isRawPreset ? 'Raw Voice' : preset.name,
-      ...(preset.vocal
-        ? {
-            vocal: {
-              ...preset.vocal,
-              ...(preset.vocal.autoPitch ? { autoPitch: { ...preset.vocal.autoPitch } } : {}),
-            },
-          }
-        : {}),
-    });
+    onUpdateTrack(vocalTrack.id, buildTrackPresetPatch(vocalTrack, preset));
     pushRecentFxPresetId(preset.id);
   };
 
