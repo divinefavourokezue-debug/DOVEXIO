@@ -15,18 +15,6 @@ interface NewProjectModalProps {
   onCreate: (templateId: TemplateId, config: NewProjectConfig, instrumentalFile?: File) => void;
 }
 
-const ROOT_KEYS: RootKey[] = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
-const SCALES: Array<{ id: ScaleType; label: string }> = [
-  { id: 'minor', label: 'Minor' },
-  { id: 'major', label: 'Major' },
-  { id: 'dorian', label: 'Dorian' },
-  { id: 'phrygian', label: 'Phrygian' },
-  { id: 'lydian', label: 'Lydian' },
-  { id: 'mixolydian', label: 'Mixolydian' },
-  { id: 'pentatonic_minor', label: 'Pentatonic Minor' },
-  { id: 'harmonic_minor', label: 'Harmonic Minor' },
-];
-
 export const NewProjectModal: React.FC<NewProjectModalProps> = ({
   defaultBpm = 120,
   defaultRootKey = 'C',
@@ -45,35 +33,26 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
   const [name, setName] = useState(
     initialMeta.id === 'blank' ? 'Untitled Session' : `${initialMeta.name} Session`
   );
-  const [bpm, setBpm] = useState<number>(initialMeta.id === 'blank' ? defaultBpm : initialMeta.bpm);
-  const [rootKey, setRootKey] = useState<RootKey>(
-    initialMeta.id === 'blank' ? defaultRootKey : initialMeta.rootKey
-  );
-  const [scale, setScale] = useState<ScaleType>(
-    initialMeta.id === 'blank' ? defaultScale : initialMeta.scale
-  );
-  const [timeSignature, setTimeSignature] = useState<Project['timeSignature']>('4/4');
   const [instrumentalFile, setInstrumentalFile] = useState<File | undefined>(undefined);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const selectTemplate = (tpl: (typeof PROJECT_TEMPLATES)[number]) => {
     setSelectedTemplate(tpl.id);
-    setBpm(tpl.bpm);
-    setRootKey(tpl.rootKey);
-    setScale(tpl.scale);
     setName(tpl.id === 'blank' ? 'Untitled Session' : `${tpl.name}`);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const tplMeta =
+      PROJECT_TEMPLATES.find((t) => t.id === selectedTemplate) ?? PROJECT_TEMPLATES[0];
     onCreate(
       selectedTemplate,
       {
         name: name.trim() || 'Untitled Session',
-        bpm,
-        rootKey,
-        scale,
-        timeSignature,
+        bpm: tplMeta.id === 'blank' ? defaultBpm : tplMeta.bpm,
+        rootKey: tplMeta.id === 'blank' ? defaultRootKey : tplMeta.rootKey,
+        scale: tplMeta.id === 'blank' ? defaultScale : tplMeta.scale,
+        timeSignature: '4/4',
       },
       instrumentalFile
     );
@@ -107,7 +86,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
               <p className="text-xs text-[#9299AB]">
                 {targetSectionLabel
                   ? `Start a new session or continue an existing one inside ${targetSectionLabel}.`
-                  : 'Pick a template and dial in tempo, musical key, and time signature.'}
+                  : 'Choose a session template and name your project.'}
               </p>
             </div>
           </div>
@@ -129,7 +108,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                   Resume &ldquo;{lastProject.name}&rdquo; in {targetSectionLabel}
                 </div>
                 <div className="font-mono text-[11px] text-[#9299AB]">
-                  {lastProject.bpm} BPM · {lastProject.rootKey} {lastProject.scale.replace('_', ' ')}
+                  {lastProject.tracks.length} tracks
                 </div>
               </div>
               <button
@@ -187,8 +166,8 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                       <div className="text-xs font-semibold text-[#F1F3F9] leading-snug">
                         {tpl.name}
                       </div>
-                      <div className="mt-0.5 font-mono text-[10px] text-[#9299AB] tabular-nums">
-                        {tpl.bpm} BPM · {tpl.key}
+                      <div className="mt-0.5 font-mono text-[10px] text-[#9299AB]">
+                        {tpl.genre}
                       </div>
                     </div>
                   </button>
@@ -235,9 +214,9 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
             </div>
           )}
 
-          {/* Session Configuration */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 rounded-xl border border-[#303542] bg-[#0B0D12] p-4">
-            <label className="sm:col-span-2 block space-y-1">
+          {/* Project Name */}
+          <div className="rounded-xl border border-[#303542] bg-[#0B0D12] p-4">
+            <label className="block space-y-1.5">
               <span className="text-[11px] font-medium text-[#9299AB]">Project Name</span>
               <input
                 type="text"
@@ -245,61 +224,8 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                 maxLength={60}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="h-9 w-full rounded-lg border border-[#303542] bg-[#151821] px-3 text-xs text-[#F1F3F9] focus:border-[#3B82F6] focus:outline-none"
+                className="h-10 w-full rounded-lg border border-[#303542] bg-[#151821] px-3 text-sm text-[#F1F3F9] focus:border-[#3B82F6] focus:outline-none"
               />
-            </label>
-
-            <label className="block space-y-1">
-              <span className="text-[11px] font-medium text-[#9299AB]">Tempo (BPM)</span>
-              <input
-                type="number"
-                min={40}
-                max={220}
-                value={bpm}
-                onChange={(e) => setBpm(Math.max(40, Math.min(220, Number(e.target.value) || 120)))}
-                className="h-9 w-full rounded-lg border border-[#303542] bg-[#151821] px-2.5 font-mono text-xs text-[#F1F3F9] tabular-nums focus:border-[#3B82F6] focus:outline-none"
-              />
-            </label>
-
-            <label className="block space-y-1">
-              <span className="text-[11px] font-medium text-[#9299AB]">Musical Key</span>
-              <div className="flex gap-1.5">
-                <select
-                  value={rootKey}
-                  onChange={(e) => setRootKey(e.target.value as RootKey)}
-                  className="h-9 w-16 rounded-lg border border-[#303542] bg-[#151821] px-2 font-mono text-xs text-[#F1F3F9] focus:border-[#3B82F6] focus:outline-none"
-                >
-                  {ROOT_KEYS.map((k) => (
-                    <option key={k} value={k}>
-                      {k}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={scale}
-                  onChange={(e) => setScale(e.target.value as ScaleType)}
-                  className="h-9 flex-1 min-w-0 rounded-lg border border-[#303542] bg-[#151821] px-2 text-xs text-[#F1F3F9] focus:border-[#3B82F6] focus:outline-none"
-                >
-                  {SCALES.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </label>
-
-            <label className="block space-y-1">
-              <span className="text-[11px] font-medium text-[#9299AB]">Meter</span>
-              <select
-                value={timeSignature}
-                onChange={(e) => setTimeSignature(e.target.value as Project['timeSignature'])}
-                className="h-9 w-full rounded-lg border border-[#303542] bg-[#151821] px-2.5 font-mono text-xs text-[#F1F3F9] focus:border-[#3B82F6] focus:outline-none"
-              >
-                <option value="4/4">4/4</option>
-                <option value="3/4">3/4</option>
-                <option value="6/8">6/8</option>
-              </select>
             </label>
           </div>
 

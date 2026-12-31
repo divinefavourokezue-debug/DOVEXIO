@@ -304,46 +304,64 @@ export default function App() {
       });
   }, [showToast]);
 
-  // Sync project audio graph & debounced IndexedDB persistence
+  // Sync project audio graph & debounced IndexedDB persistence (deferred while recording to avoid main-thread hiccups)
   useEffect(() => {
     if (!activeProject) return;
     audioEngine.syncProject(activeProject);
     setSaveStatus('saving');
 
-    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = window.setTimeout(() => {
-      void saveProject(activeProject).then(() => {
-        setSaveStatus('saved');
-        setProjects((prev) => {
-          const exists = prev.some((p) => p.id === activeProject.id);
-          const next = exists
-            ? prev.map((p) => (p.id === activeProject.id ? activeProject : p))
-            : [activeProject, ...prev];
-          return [...next].sort((a, b) => b.updatedAt - a.updatedAt);
+    const scheduleSave = (delayMs: number) => {
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = window.setTimeout(() => {
+        if (audioEngine.getIsRecording()) {
+          scheduleSave(600);
+          return;
+        }
+        void saveProject(activeProject).then(() => {
+          setSaveStatus('saved');
+          setProjects((prev) => {
+            const exists = prev.some((p) => p.id === activeProject.id);
+            const next = exists
+              ? prev.map((p) => (p.id === activeProject.id ? activeProject : p))
+              : [activeProject, ...prev];
+            return [...next].sort((a, b) => b.updatedAt - a.updatedAt);
+          });
         });
-      });
-    }, 450);
+      }, delayMs);
+    };
+
+    scheduleSave(audioEngine.getIsMobileDevice() ? 850 : 450);
 
     return () => {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     };
   }, [activeProject]);
 
-  // Subscribe to transport beat clock
+  // Subscribe to transport beat clock (throttled during playback so root <App /> never re-renders 40x/sec on phones;
+  // Timeline playhead reads audioEngine.getCurrentBeat() directly at 60-120fps)
   useEffect(() => {
-    return audioEngine.onBeatChange((b) => setCurrentBeat(b));
+    let lastUiAt = 0;
+    const minIntervalMs = audioEngine.getIsMobileDevice() ? 90 : 55;
+    return audioEngine.onBeatChange((b) => {
+      const now = performance.now();
+      if (!audioEngine.getIsPlaying() || now - lastUiAt >= minIntervalMs) {
+        lastUiAt = now;
+        setCurrentBeat(b);
+      }
+    });
   }, []);
 
-  // High-responsiveness meter feed (~60 Hz when active, ~8 Hz when idle) for 120Hz GPU interpolation
+  // Meter feed (~30 Hz on mobile, ~60 Hz on desktop when active; ~8 Hz idle)
   useEffect(() => {
     let raf = 0;
     let lastPoll = 0;
+    const activeInterval = audioEngine.getIsMobileDevice() ? 33 : 16;
     const poll = (ts: number) => {
       const active =
         audioEngine.isMicrophoneActive() ||
         audioEngine.getIsRecording() ||
         audioEngine.getIsPlaying();
-      const interval = active ? 16 : 120;
+      const interval = active ? activeInterval : 120;
       if (ts - lastPoll >= interval) {
         lastPoll = ts;
         metersRef.current = audioEngine.getMeters(
@@ -764,6 +782,7 @@ export default function App() {
     }
 
     try {
+      const wasMicActive = audioEngine.isMicrophoneActive();
       await audioEngine.enableMicrophone(
         targetTrack.id,
         settings.preferredInputDeviceId || undefined
@@ -778,6 +797,9 @@ export default function App() {
           await new Promise((r) => window.setTimeout(r, beatMs));
         }
         setCountInBeat(null);
+      } else if (!wasMicActive) {
+        // Brief settle after cold mic/Bluetooth SCO stream open so OS routing finishes before clock locks
+        await new Promise((r) => window.setTimeout(r, 85));
       }
 
       const startBeat = audioEngine.getCurrentBeat();

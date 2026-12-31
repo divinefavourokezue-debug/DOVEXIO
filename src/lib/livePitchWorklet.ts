@@ -43,7 +43,7 @@ function yinDetect(buf, dsSr, maxLag, cmnd) {
     if (i > 0 && (v >= 0) !== (buf[i - 1] >= 0)) zcrCount++;
   }
   const rms = Math.sqrt((rmsSq * 2) / len);
-  if (rms < 0.0125) return null;
+  if (rms < 0.0045) return null;
 
   // Leave unvoiced sibilants & consonants ("s", "t", "f", "ch", breath) untouched for natural clarity
   // Sample-rate-invariant equivalent of ~2600 Hz average crossing rate
@@ -148,11 +148,21 @@ function readRingLinBuf(ring, ringMask, pos) {
   return ring[i0] + (ring[i1] - ring[i0]) * t;
 }
 
+function readHannLin(hann, phase) {
+  const f = (phase - Math.floor(phase)) * 2048;
+  const i0 = Math.floor(f) & 2047;
+  const i1 = (i0 + 1) & 2047;
+  const frac = f - Math.floor(f);
+  return hann[i0] + (hann[i1] - hann[i0]) * frac;
+}
+
 function computeEvenPeriodGrainSize(freqHz, sr) {
   const t0 = sr / Math.max(70, Math.min(920, freqHz || 190));
   const targetWindow = sr * 0.026;
   const evenPeriods = 2 * Math.max(1, Math.min(10, Math.round(targetWindow / (2 * t0))));
-  return Math.max(360, Math.min(2048, evenPeriods * t0));
+  const minG = Math.max(240, Math.floor(sr * 0.016));
+  const maxG = Math.max(minG + 64, Math.min(2048, Math.floor(sr * 0.044)));
+  return Math.max(minG, Math.min(maxG, evenPeriods * t0));
 }
 
 class StemlineVocalProcessor extends AudioWorkletProcessor {
@@ -190,6 +200,7 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
     this.yinCmnd = new Float32Array(this.maxLag + 2);
     this.detectIdx = 0;
     this.detectHop = 0;
+    this.hopSamples = Math.max(256, Math.min(512, Math.floor(sampleRate * 0.011)));
 
     this.freqHist = [0, 0, 0];
     this.freqHistIdx = 0;
@@ -223,7 +234,7 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
     this.cachedReleaseCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.22));
     this.attackCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.005));
     this.envCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.015));
-    this.engageAlpha = Math.exp(-1 / Math.max(1, sampleRate * 0.022));
+    this.engageAlpha = Math.exp(-1 / Math.max(1, sampleRate * 0.026));
     this.holdMax = Math.floor(sampleRate * 0.11);
 
     this.hannTab = new Float32Array(2048);
@@ -312,9 +323,8 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
     if (retuneSpeed !== this.cachedRetuneSpeed) {
       this.cachedRetuneSpeed = retuneSpeed;
       // Fixed polarity matching UI & catalogs:
-      // 0.0 = Ultra-fast 3.5 ms snap (Classic/Rap/Hyperpop); 1.0 = Silky 88 ms natural glide
       const s = Math.max(0, Math.min(1, retuneSpeed));
-      const tauSec = 0.0035 + Math.pow(s, 1.65) * 0.0845;
+      const tauSec = 0.007 + Math.pow(s, 1.65) * 0.081;
       this.cachedRatioCoeff = Math.exp(-1 / Math.max(1, sampleRate * tauSec));
     }
     const pitchMix = parameters.pitchMix[0];
@@ -372,9 +382,9 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
         if (this.detectIdx >= this.detectSize) this.detectIdx = 0;
         this.detectHop++;
 
-        if (this.detectHop >= 512) {
+        if (this.detectHop >= this.hopSamples) {
           this.detectHop = 0;
-          if (this.envRms >= 0.0125) {
+          if (this.envRms >= 0.005) {
             const dSize = this.detectSize;
             let rIdx = this.detectIdx;
             for (let k = 0; k < this.dsSize; k++) {
@@ -453,10 +463,11 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
         }
 
         // Smooth pitch-period-locked grain size adjustment
-        this.grainSize += (this.targetGrainSize - this.grainSize) * 0.0025;
+        this.grainSize += (this.targetGrainSize - this.grainSize) * 0.00055;
         this.currentRatio = ratioCoeff * this.currentRatio + (1 - ratioCoeff) * this.targetRatio;
 
-        const needsShift = this.isVoicedFrame && Math.abs(1 - this.currentRatio) > 0.0018 && pitchMix > 0.005;
+        const voicedActive = this.isVoicedFrame || this.unvoicedHops <= 8;
+        const needsShift = voicedActive && Math.abs(1 - this.currentRatio) > 0.0018 && pitchMix > 0.005;
         const engageTarget = needsShift ? 1.0 : 0.0;
         this.shiftEngage = engageAlpha * this.shiftEngage + (1 - engageAlpha) * engageTarget;
 
@@ -470,8 +481,8 @@ class StemlineVocalProcessor extends AudioWorkletProcessor {
 
           const p1 = this.phase;
           const p2 = (this.phase + 0.5) % 1;
-          const w1 = hann[(Math.floor(p1 * 2047)) & 2047];
-          const w2 = hann[(Math.floor(p2 * 2047)) & 2047];
+          const w1 = readHannLin(hann, p1);
+          const w2 = readHannLin(hann, p2);
 
           const read1 = this.writePos - 32 - p1 * this.grainSize;
           const read2 = this.writePos - 32 - p2 * this.grainSize;
@@ -539,15 +550,18 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
     super();
     this.scaleClasses = [0, 2, 3, 5, 7, 8, 10];
     this.envRms = 0;
-    this.detectSize = 1280;
-    this.dsSize = 320;
-    this.dsSr = sampleRate * 0.25;
+    this.detectSize = 1344;
+    this.dsSize = 224;
+    this.dsSr = sampleRate / 6;
     this.detectBuf = new Float32Array(this.detectSize);
     this.dsBuf = new Float32Array(this.dsSize);
     this.maxLag = Math.min(Math.floor(this.dsSize / 2) - 2, Math.floor(this.dsSr / 70));
     this.yinCmnd = new Float32Array(this.maxLag + 2);
     this.detectIdx = 0;
     this.detectHop = 0;
+    this.hopSamples = Math.max(256, Math.min(1024, Math.floor(sampleRate * 0.02)));
+    this.silentSamples = 0;
+    this.ringsCleared = false;
 
     this.freqHist = [0, 0, 0];
     this.freqHistIdx = 0;
@@ -578,7 +592,7 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
     this.phaseHarmR = 0.25;
 
     this.envCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.012));
-    this.engageAlpha = Math.exp(-1 / Math.max(1, sampleRate * 0.02));
+    this.engageAlpha = Math.exp(-1 / Math.max(1, sampleRate * 0.028));
 
     this.hannTab = new Float32Array(2048);
     for (let i = 0; i < 2048; i++) {
@@ -593,6 +607,7 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
     this.harmHpAlpha = Math.exp((-2 * Math.PI * 220) / sampleRate);
     this.hbCounter = 0;
     this.hbInterval = Math.max(4096, Math.floor(sampleRate * 0.25));
+    this.sentFirstHb = false;
 
     this.failed = false;
     this.port.onmessage = (ev) => {
@@ -648,7 +663,8 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
         outL.set(inL);
         if (outR !== outL) outR.set(inR);
         this.hbCounter += blockLen;
-        if (this.hbCounter >= this.hbInterval) {
+        if (!this.sentFirstHb || this.hbCounter >= this.hbInterval) {
+          this.sentFirstHb = true;
           this.hbCounter = 0;
           try { this.port.postMessage({ hb: 1 }); } catch { /* ignore */ }
         }
@@ -683,17 +699,59 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
         }
         this.writePos = wp;
         this.hbCounter += blockLen;
-        if (this.hbCounter >= this.hbInterval) {
+        if (!this.sentFirstHb || this.hbCounter >= this.hbInterval) {
+          this.sentFirstHb = true;
           this.hbCounter = 0;
           try { this.port.postMessage({ hb: 1 }); } catch { /* ignore */ }
         }
         return true;
       }
 
+      // Fast O(1) silence sleep: when track is completely idle between vocal phrases, skip per-sample ring & PSOLA math
+      if (this.envRms < 0.00018 && this.shiftEngage < 0.002 && this.harmEngage < 0.002) {
+        let blockPeak = 0;
+        for (let i = 0; i < blockLen; i++) {
+          const vL = inL[i];
+          const aL = vL < 0 ? -vL : vL;
+          if (aL > blockPeak) blockPeak = aL;
+          if (hasStereoIn) {
+            const vR = inR[i];
+            const aR = vR < 0 ? -vR : vR;
+            if (aR > blockPeak) blockPeak = aR;
+          }
+        }
+        if (blockPeak < 0.00025) {
+          this.silentSamples += blockLen;
+          if (this.silentSamples >= this.ringSize) {
+            if (!this.ringsCleared) {
+              this.ringL.fill(0);
+              this.ringR.fill(0);
+              this.detectBuf.fill(0);
+              this.ringsCleared = true;
+            }
+            outL.fill(0);
+            if (outR !== outL) outR.fill(0);
+            this.hbCounter += blockLen;
+            if (!this.sentFirstHb || this.hbCounter >= this.hbInterval) {
+              this.sentFirstHb = true;
+              this.hbCounter = 0;
+              try { this.port.postMessage({ hb: 1 }); } catch { /* ignore */ }
+            }
+            return true;
+          }
+        } else {
+          this.silentSamples = 0;
+          this.ringsCleared = false;
+        }
+      } else {
+        this.silentSamples = 0;
+        this.ringsCleared = false;
+      }
+
       if (retuneSpeed !== this.cachedRetuneSpeed) {
         this.cachedRetuneSpeed = retuneSpeed;
         const s = Math.max(0, Math.min(1, retuneSpeed));
-        const tauSec = 0.0035 + Math.pow(s, 1.65) * 0.0845;
+        const tauSec = 0.008 + Math.pow(s, 1.65) * 0.080;
         this.cachedRatioCoeff = Math.exp(-1 / Math.max(1, sampleRate * tauSec));
       }
 
@@ -731,11 +789,12 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
       if (this.detectIdx >= this.detectSize) this.detectIdx = 0;
       this.detectHop++;
 
-      if (this.detectHop >= 768) {
+      if (this.detectHop >= this.hopSamples) {
         this.detectHop = 0;
-        if (this.envRms >= 0.0125) {
+        if (this.envRms >= 0.005) {
           const dSize = this.detectSize;
           let rIdx = this.detectIdx;
+          const inv6 = 1 / 6;
           for (let k = 0; k < this.dsSize; k++) {
             const x0 = this.detectBuf[rIdx];
             rIdx = rIdx + 1 >= dSize ? 0 : rIdx + 1;
@@ -745,7 +804,11 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
             rIdx = rIdx + 1 >= dSize ? 0 : rIdx + 1;
             const x3 = this.detectBuf[rIdx];
             rIdx = rIdx + 1 >= dSize ? 0 : rIdx + 1;
-            this.dsBuf[k] = 0.25 * (x0 + x1 + x2 + x3);
+            const x4 = this.detectBuf[rIdx];
+            rIdx = rIdx + 1 >= dSize ? 0 : rIdx + 1;
+            const x5 = this.detectBuf[rIdx];
+            rIdx = rIdx + 1 >= dSize ? 0 : rIdx + 1;
+            this.dsBuf[k] = (x0 + x1 + x2 + x3 + x4 + x5) * inv6;
           }
 
           const rawHz = yinDetect(this.dsBuf, this.dsSr, this.maxLag, this.yinCmnd);
@@ -802,15 +865,16 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
         }
       }
 
-      this.grainSize += (this.targetGrainSize - this.grainSize) * 0.0025;
+      this.grainSize += (this.targetGrainSize - this.grainSize) * 0.00028;
       this.currentCorrRatio = ratioCoeff * this.currentCorrRatio + (1 - ratioCoeff) * this.targetCorrRatio;
 
+      const voicedActive = this.isVoicedFrame || this.unvoicedHops <= 4;
       const leadRatio = this.currentCorrRatio * transposeRatio;
       const needsLeadShift =
-        (this.isVoicedFrame && Math.abs(1 - leadRatio) > 0.0018) || Math.abs(1 - transposeRatio) > 0.002;
+        (voicedActive && Math.abs(1 - leadRatio) > 0.0018) || Math.abs(1 - transposeRatio) > 0.002;
       this.shiftEngage = engageAlpha * this.shiftEngage + (1 - engageAlpha) * (needsLeadShift ? 1.0 : 0.0);
 
-      const needsHarm = useHarm && (this.isVoicedFrame || Math.abs(harmInterval) > 0.5);
+      const needsHarm = useHarm && (voicedActive || Math.abs(harmInterval) > 0.5);
       this.harmEngage = engageAlpha * this.harmEngage + (1 - engageAlpha) * (needsHarm ? 1.0 : 0.0);
 
       let outLeadL = 0;
@@ -831,8 +895,8 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
 
         const p1 = this.phaseLead;
         const p2 = (this.phaseLead + 0.5) % 1;
-        const w1 = hann[(Math.floor(p1 * 2047)) & 2047];
-        const w2 = hann[(Math.floor(p2 * 2047)) & 2047];
+        const w1 = readHannLin(hann, p1);
+        const w2 = readHannLin(hann, p2);
         const r1 = this.writePos - 32 - p1 * this.grainSize;
         const r2 = this.writePos - 32 - p2 * this.grainSize;
 
@@ -866,16 +930,16 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
 
         const l1 = this.phaseHarmL;
         const l2 = (this.phaseHarmL + 0.5) % 1;
-        const lw1 = hann[(Math.floor(l1 * 2047)) & 2047];
-        const lw2 = hann[(Math.floor(l2 * 2047)) & 2047];
+        const lw1 = readHannLin(hann, l1);
+        const lw2 = readHannLin(hann, l2);
         const rawHL =
           readRingLinBuf(this.ringL, this.ringMask, this.writePos - 48 - l1 * this.grainSize) * lw1 +
           readRingLinBuf(this.ringL, this.ringMask, this.writePos - 48 - l2 * this.grainSize) * lw2;
 
         const r1 = this.phaseHarmR;
         const r2 = (this.phaseHarmR + 0.5) % 1;
-        const rw1 = hann[(Math.floor(r1 * 2047)) & 2047];
-        const rw2 = hann[(Math.floor(r2 * 2047)) & 2047];
+        const rw1 = readHannLin(hann, r1);
+        const rw2 = readHannLin(hann, r2);
         const rawHR =
           readRingLinBuf(this.ringR, this.ringMask, this.writePos - 72 - r1 * this.grainSize) * rw1 +
           readRingLinBuf(this.ringR, this.ringMask, this.writePos - 72 - r2 * this.grainSize) * rw2;
@@ -896,12 +960,22 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
         outLeadR = outLeadR * (1 - hGain * 0.12) + this.harmHpYR * hGain;
       }
 
-      if (!Number.isFinite(outLeadL)) outLeadL = 0;
-      else if (outLeadL > 1.2) outLeadL = 1.2;
-      else if (outLeadL < -1.2) outLeadL = -1.2;
-      if (!Number.isFinite(outLeadR)) outLeadR = 0;
-      else if (outLeadR > 1.2) outLeadR = 1.2;
-      else if (outLeadR < -1.2) outLeadR = -1.2;
+      if (!Number.isFinite(outLeadL)) {
+        outLeadL = 0;
+      } else {
+        const axL = outLeadL < 0 ? -outLeadL : outLeadL;
+        if (axL > 0.88) {
+          outLeadL = (outLeadL < 0 ? -1 : 1) * (0.88 + 0.11 * Math.tanh((axL - 0.88) * 6));
+        }
+      }
+      if (!Number.isFinite(outLeadR)) {
+        outLeadR = 0;
+      } else {
+        const axR = outLeadR < 0 ? -outLeadR : outLeadR;
+        if (axR > 0.88) {
+          outLeadR = (outLeadR < 0 ? -1 : 1) * (0.88 + 0.11 * Math.tanh((axR - 0.88) * 6));
+        }
+      }
 
       this.writePos = (this.writePos + 1) & this.ringMask;
       outL[i] = outLeadL;
@@ -909,7 +983,8 @@ class StemlineTrackAutoPitchProcessor extends AudioWorkletProcessor {
     }
 
       this.hbCounter += blockLen;
-      if (this.hbCounter >= this.hbInterval) {
+      if (!this.sentFirstHb || this.hbCounter >= this.hbInterval) {
+        this.sentFirstHb = true;
         this.hbCounter = 0;
         try { this.port.postMessage({ hb: 1 }); } catch { /* ignore */ }
       }

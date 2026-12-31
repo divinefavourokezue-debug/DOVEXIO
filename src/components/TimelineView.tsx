@@ -251,10 +251,11 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
     return () => window.removeEventListener('resize', updateWidth);
   }, []);
 
-  // Compute dynamically expanding timeline bounds (never cuts off long imported tracks or active recordings)
+  // Compute dynamically expanding timeline bounds (snapped to 8-beat chunks during recording to avoid re-memo churn)
+  const recBucketBeat = isRecording ? Math.ceil(Math.max(currentBeat, recordStartBeat) / 8) * 8 : 0;
   const { totalBeats, totalBarsDisplay, timelineWidth } = useMemo(() => {
     const trailingEmptyBeats = beatsPerBar * 16; // Always leave generous empty recording space
-    const recFloor = isRecording ? Math.max(currentBeat, recordStartBeat) + beatsPerBar * 12 : 0;
+    const recFloor = isRecording ? recBucketBeat + beatsPerBar * 12 : 0;
     const rawContentEnd = computeEffectiveTotalBeats(project, recFloor);
     const total = Math.max(beatsPerBar * 24, rawContentEnd + trailingEmptyBeats);
     const bars = Math.ceil(total / beatsPerBar);
@@ -264,7 +265,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
       totalBarsDisplay: bars,
       timelineWidth: Math.max(960, alignedBeats * pixelsPerBeat),
     };
-  }, [beatsPerBar, currentBeat, isRecording, project, recordStartBeat, pixelsPerBeat]);
+  }, [beatsPerBar, recBucketBeat, isRecording, project, pixelsPerBeat]);
 
   // Helper to apply programmatic scroll without triggering manual-scroll follow suspension
   const scrollToLeftProgrammatic = useCallback((left: number, smooth = false) => {
@@ -323,7 +324,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
           while (arr.length < slot) arr.push(arr[arr.length - 1] ?? 0.04);
           arr[slot] = level;
           lastRecSampleBeatRef.current = slot * stepBeat;
-          if (arr.length % 8 === 0 || arr.length === 1) {
+          if (arr.length % 12 === 0 || arr.length === 1) {
             setLiveRecPeaks([...arr]);
           }
         }

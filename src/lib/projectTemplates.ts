@@ -288,7 +288,7 @@ export function createProjectFromTemplate(templateId: TemplateId, customName?: s
     loopStartBeat: 0,
     loopEndBeat: 16,
     metronomeEnabled: false,
-    countInEnabled: true,
+    countInEnabled: false,
     master: { ...DEFAULT_MASTER },
     tracks: [],
     genre: 'rnb',

@@ -38,6 +38,7 @@ class StemlinePcmRecorder extends AudioWorkletProcessor {
     this.hpPrevX = 0;
     this.hpPrevY = 0;
     this.smoothGain = 1.0;
+    this.expectedFrame = -1;
 
     this.port.onmessage = (ev) => {
       const msg = ev.data;
@@ -46,9 +47,11 @@ class StemlinePcmRecorder extends AudioWorkletProcessor {
         this.fill = 0;
         this.hpPrevX = 0;
         this.hpPrevY = 0;
+        this.expectedFrame = -1;
         this.recording = true;
       } else if (msg.type === 'stop') {
         this.recording = false;
+        this.expectedFrame = -1;
         this.flush(true);
         this.port.postMessage({ type: 'stopped' });
       } else if (msg.type === 'recycle' && msg.buf instanceof Float32Array) {
@@ -57,6 +60,19 @@ class StemlinePcmRecorder extends AudioWorkletProcessor {
         }
       }
     };
+  }
+
+  pushZeroGap(gapSamples) {
+    let rem = gapSamples;
+    while (rem > 0) {
+      const take = Math.min(this.batchSize - this.fill, rem);
+      this.activeBuf.fill(0, this.fill, this.fill + take);
+      this.fill += take;
+      rem -= take;
+      if (this.fill >= this.batchSize) {
+        this.flush(false);
+      }
+    }
   }
 
   flush(isFinal) {
@@ -89,6 +105,16 @@ class StemlinePcmRecorder extends AudioWorkletProcessor {
 
     const ch0 = input[0];
     const ch1 = input.length > 1 && input[1] ? input[1] : null;
+    const len = ch0.length;
+
+    // Preserve exact 1:1 timeline tempo if the browser audio thread skipped render blocks
+    const cf = typeof currentFrame === 'number' && Number.isFinite(currentFrame) ? currentFrame : -1;
+    if (this.expectedFrame >= 0 && cf > this.expectedFrame) {
+      const missed = Math.min(Math.floor(sampleRate * 0.5), cf - this.expectedFrame);
+      if (missed > 0) this.pushZeroGap(missed);
+    }
+    this.expectedFrame = cf >= 0 ? cf + len : -1;
+
     const targetGain = parameters.inputGain[0];
     const gainCoeff = 0.008;
     const hpAlpha = this.hpAlpha;
@@ -96,7 +122,6 @@ class StemlinePcmRecorder extends AudioWorkletProcessor {
     let prevY = this.hpPrevY;
     let g = this.smoothGain;
 
-    const len = ch0.length;
     let idx = 0;
     while (idx < len) {
       const take = Math.min(this.batchSize - this.fill, len - idx);
@@ -168,28 +193,32 @@ export interface PcmCaptureSession {
   dispose: () => void;
 }
 
+export async function ensurePcmRecorderModule(ctx: AudioContext): Promise<boolean> {
+  if (typeof AudioWorkletNode === 'undefined' || !ctx.audioWorklet) return false;
+  if (registeredContexts.has(ctx)) return true;
+  let inflight = loadingModules.get(ctx);
+  if (!inflight) {
+    inflight = ctx.audioWorklet
+      .addModule(getRecorderBlobUrl())
+      .then(() => {
+        registeredContexts.add(ctx);
+        loadingModules.delete(ctx);
+        return true;
+      })
+      .catch(() => {
+        loadingModules.delete(ctx);
+        return false;
+      });
+    loadingModules.set(ctx, inflight);
+  }
+  return inflight;
+}
+
 export async function createPcmRecorderNode(ctx: AudioContext): Promise<PcmCaptureSession | null> {
   if (typeof AudioWorkletNode === 'undefined' || !ctx.audioWorklet) return null;
   try {
-    if (!registeredContexts.has(ctx)) {
-      let inflight = loadingModules.get(ctx);
-      if (!inflight) {
-        inflight = ctx.audioWorklet
-          .addModule(getRecorderBlobUrl())
-          .then(() => {
-            registeredContexts.add(ctx);
-            loadingModules.delete(ctx);
-            return true;
-          })
-          .catch(() => {
-            loadingModules.delete(ctx);
-            return false;
-          });
-        loadingModules.set(ctx, inflight);
-      }
-      const ok = await inflight;
-      if (!ok) return null;
-    }
+    const ok = await ensurePcmRecorderModule(ctx);
+    if (!ok) return null;
     const node = new AudioWorkletNode(ctx, 'stemline-pcm-recorder-v2', {
       numberOfInputs: 1,
       numberOfOutputs: 1,
@@ -203,6 +232,11 @@ export async function createPcmRecorderNode(ctx: AudioContext): Promise<PcmCaptu
     let peakSample = 0;
     let stopResolver: (() => void) | null = null;
     let inputGain = 1.0;
+    let chunkCount = 0;
+    let firstChunkPerfMs = 0;
+    let samplesAtFirstChunk = 0;
+    let lastChunkPerfMs = 0;
+    let samplesAtLastChunk = 0;
 
     node.onprocessorerror = () => {
       stopResolver?.();
@@ -225,6 +259,14 @@ export async function createPcmRecorderNode(ctx: AudioContext): Promise<PcmCaptu
         }
         chunks.push(slice);
         totalSamples += len;
+        chunkCount++;
+        const nowPerf = performance.now();
+        if (chunkCount === 1) {
+          firstChunkPerfMs = nowPerf;
+          samplesAtFirstChunk = totalSamples;
+        }
+        lastChunkPerfMs = nowPerf;
+        samplesAtLastChunk = totalSamples;
 
         if (msg.pooled) {
           try {
@@ -249,6 +291,11 @@ export async function createPcmRecorderNode(ctx: AudioContext): Promise<PcmCaptu
         chunks = [];
         totalSamples = 0;
         peakSample = 0;
+        chunkCount = 0;
+        firstChunkPerfMs = 0;
+        samplesAtFirstChunk = 0;
+        lastChunkPerfMs = 0;
+        samplesAtLastChunk = 0;
         node.parameters.get('inputGain')?.setValueAtTime(inputGain, ctx.currentTime);
         node.port.postMessage({ type: 'start' });
       },
@@ -271,8 +318,7 @@ export async function createPcmRecorderNode(ctx: AudioContext): Promise<PcmCaptu
           Math.round((safeTrimMs / 1000) * audioCtx.sampleRate)
         );
         const outSamples = totalSamples - trimSamples;
-        const buffer = audioCtx.createBuffer(1, outSamples, audioCtx.sampleRate);
-        const dest = buffer.getChannelData(0);
+        let mono = new Float32Array(outSamples);
 
         let readSkipped = 0;
         let writeOffset = 0;
@@ -287,38 +333,69 @@ export async function createPcmRecorderNode(ctx: AudioContext): Promise<PcmCaptu
           const remaining = outSamples - writeOffset;
           if (remaining <= 0) break;
           if (slice.length <= remaining) {
-            dest.set(slice, writeOffset);
+            mono.set(slice, writeOffset);
             writeOffset += slice.length;
           } else {
-            dest.set(slice.subarray(0, remaining), writeOffset);
+            mono.set(slice.subarray(0, remaining), writeOffset);
             writeOffset += remaining;
           }
         }
 
+        // Guard against mobile sample-rate HAL mismatches or silent dropped capture blocks:
+        // compare steady-stream sample delivery rate against real wall-clock elapsed time.
+        const elapsedChunkMs = lastChunkPerfMs - firstChunkPerfMs;
+        const deltaSamples = samplesAtLastChunk - samplesAtFirstChunk;
+        if (chunkCount >= 6 && elapsedChunkMs >= 650 && deltaSamples > 0) {
+          const measuredRate = deltaSamples / (elapsedChunkMs / 1000);
+          const rateRatio = audioCtx.sampleRate / measuredRate;
+          if (
+            Number.isFinite(rateRatio) &&
+            rateRatio >= 0.45 &&
+            rateRatio <= 2.15 &&
+            Math.abs(1 - rateRatio) > 0.035
+          ) {
+            const targetLen = Math.max(256, Math.round(mono.length * rateRatio));
+            const resampled = new Float32Array(targetLen);
+            const scale = (mono.length - 1) / Math.max(1, targetLen - 1);
+            for (let i = 0; i < targetLen; i++) {
+              const pos = i * scale;
+              const i0 = Math.floor(pos);
+              const i1 = Math.min(mono.length - 1, i0 + 1);
+              const frac = pos - i0;
+              resampled[i] = mono[i0] + (mono[i1] - mono[i0]) * frac;
+            }
+            mono = resampled;
+          }
+        }
+
+        const finalLen = mono.length;
         // Remove any residual DC offset across the finished take
         let mean = 0;
-        for (let i = 0; i < outSamples; i++) mean += dest[i];
-        mean /= Math.max(1, outSamples);
+        for (let i = 0; i < finalLen; i++) mean += mono[i];
+        mean /= Math.max(1, finalLen);
         if (Math.abs(mean) > 0.0005) {
-          for (let i = 0; i < outSamples; i++) dest[i] -= mean;
+          for (let i = 0; i < finalLen; i++) mono[i] -= mean;
         }
 
         // Equal-power raised-cosine S-curve fades (8 ms in, 12 ms out) for zero-click take edges
-        const fadeInSamples = Math.min(Math.floor(outSamples * 0.2), Math.floor(audioCtx.sampleRate * 0.008));
-        const fadeOutSamples = Math.min(Math.floor(outSamples * 0.2), Math.floor(audioCtx.sampleRate * 0.012));
+        const fadeInSamples = Math.min(Math.floor(finalLen * 0.2), Math.floor(audioCtx.sampleRate * 0.008));
+        const fadeOutSamples = Math.min(Math.floor(finalLen * 0.2), Math.floor(audioCtx.sampleRate * 0.012));
         for (let i = 0; i < fadeInSamples; i++) {
           const t = i / Math.max(1, fadeInSamples);
-          dest[i] *= 0.5 * (1 - Math.cos(Math.PI * t));
+          mono[i] *= 0.5 * (1 - Math.cos(Math.PI * t));
         }
         for (let i = 0; i < fadeOutSamples; i++) {
           const t = i / Math.max(1, fadeOutSamples);
-          dest[outSamples - 1 - i] *= 0.5 * (1 - Math.cos(Math.PI * t));
+          mono[finalLen - 1 - i] *= 0.5 * (1 - Math.cos(Math.PI * t));
         }
+
+        const buffer = audioCtx.createBuffer(1, finalLen, audioCtx.sampleRate);
+        buffer.getChannelData(0).set(mono);
 
         // Measure final peak
         let finalPeak = 0;
-        for (let i = 0; i < outSamples; i++) {
-          const a = Math.abs(dest[i]);
+        for (let i = 0; i < finalLen; i++) {
+          const a = Math.abs(mono[i]);
           if (a > finalPeak) finalPeak = a;
         }
 
@@ -327,6 +404,7 @@ export async function createPcmRecorderNode(ctx: AudioContext): Promise<PcmCaptu
         chunks = [];
         totalSamples = 0;
         peakSample = 0;
+        chunkCount = 0;
 
         return { buffer, peak: finalPeak, clipped };
       },

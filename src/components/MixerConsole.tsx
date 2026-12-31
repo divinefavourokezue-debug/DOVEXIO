@@ -170,7 +170,7 @@ export const MixerConsole: React.FC<MixerConsoleProps> = ({
       }
 
       const canvas = spectrumCanvasRef.current;
-      if (canvas && m.spectrum) {
+      if (canvas && m.spectrum && ((m.masterPeakDb ?? -60) > -57 || smoothBins[0] > 0.04)) {
         const ctx = canvas.getContext('2d');
         if (ctx) {
           const w = canvas.width;
@@ -179,10 +179,11 @@ export const MixerConsole: React.FC<MixerConsoleProps> = ({
           const bins = 40;
           const data = m.spectrum;
           const barW = w / bins;
+          const quiet = (m.masterPeakDb ?? -60) <= -57;
           for (let i = 0; i < bins; i++) {
             const idx = Math.min(data.length - 1, Math.floor(Math.pow(i / bins, 1.8) * (data.length * 0.7)));
             const db = data[idx];
-            const tgt = Math.max(0.03, Math.min(1, (db + 90) / 72));
+            const tgt = quiet ? 0.03 : Math.max(0.03, Math.min(1, (db + 90) / 72));
             const cur = smoothBins[i] || 0.03;
             const norm = cur + (tgt - cur) * (tgt > cur ? atkAlpha : relAlpha);
             smoothBins[i] = norm;

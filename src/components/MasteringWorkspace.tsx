@@ -122,6 +122,7 @@ export const MasteringWorkspace: React.FC<MasteringWorkspaceProps> = ({
     let lastLufs = '';
     let lastPeak = '';
     let lastGr = '';
+    let settledIdleFrames = 0;
 
     // Unthrottled native refresh rate (60Hz / 90Hz / 120Hz / 144Hz) with dt-independent smoothing
     const tick = (ts: number) => {
@@ -160,8 +161,15 @@ export const MasteringWorkspace: React.FC<MasteringWorkspaceProps> = ({
         corrBarRef.current.style.transform = `translate3d(${(smoothCorr * 48).toFixed(2)}%, 0, 0)`;
       }
 
+      const isQuiet = (meters.masterPeakDb ?? -60) <= -57;
+      if (isQuiet) {
+        settledIdleFrames++;
+      } else {
+        settledIdleFrames = 0;
+      }
+
       const canvas = spectrumCanvasRef.current;
-      if (canvas) {
+      if (canvas && settledIdleFrames < 45) {
         const ctx = canvas.getContext('2d');
         if (ctx) {
           const w = canvas.width;
@@ -191,7 +199,7 @@ export const MasteringWorkspace: React.FC<MasteringWorkspaceProps> = ({
                     Math.floor(Math.pow(i / barCount, 1.35) * bins.length * 0.85)
                   )
                 ];
-              const tgt = Math.max(0, Math.min(1, (db + 90) / 80));
+              const tgt = isQuiet ? 0 : Math.max(0, Math.min(1, (db + 90) / 80));
               const cur = smoothBins[i];
               const norm = cur + (tgt - cur) * (tgt > cur ? atkAlpha : relAlpha);
               smoothBins[i] = norm;
